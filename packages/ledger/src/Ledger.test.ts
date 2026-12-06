@@ -288,6 +288,51 @@ test("reconciliation splits balances into reconciled and pending (COBOL)", async
   }))
 })
 
+test("recurring: add validates account/category/amount, nextDate is the next occurrence", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
+    const err1 = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("10"), accountId: "nope", categoryId: food.id, dayOfMonth: 15 }))
+    expect(err1._tag).toBe("UnknownAccount")
+    const err2 = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("10"), accountId: checking.id, categoryId: "nope", dayOfMonth: 15 }))
+    expect(err2._tag).toBe("UnknownCategory")
+    const err3 = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("-10"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 }))
+    expect(err3._tag).toBe("InvalidRecurring")
+    const r = yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("800"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 })
+    expect(r.nextDate.getUTCDate()).toBe(15)
+    expect(r.nextDate.getTime()).toBeGreaterThan(Date.now() - 24 * 3600 * 1000)
+  }))
+})
+
+test("recurring: processRecurring posts every due date once and advances nextDate", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
+    const r = yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("800"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 })
+    const now = new Date(Date.UTC(2027, 1, 20)) // 2027-02-20
+    const result = yield* ledger.processRecurring(now)
+    expect(result.processed).toBe(3) // 2026-12-15, 2027-01-15, 2027-02-15
+    expect(result.entries.every((e) => e.description === "Rent")).toBe(true)
+    // idempotent: nothing due anymore
+    const again = yield* ledger.processRecurring(now)
+    expect(again.processed).toBe(0)
+    const after = (yield* ledger.listRecurring).find((x) => x.id === r.id)!
+    expect(after.nextDate.toISOString()).toBe("2027-03-15T00:00:00.000Z")
+    // balances reflect the posted entries
+    const balances = yield* ledger.balances
+    const checkingBal = balances.find((b) => b.accountId === checking.id)!
+    expect(Amount.format(checkingBal.balance)).toBe("-2400")
+  }))
+})
+
+test("recurring: day 31 clamps to short months", async () => {
+  const { nextOccurrence, advanceMonth } = await import("./Recurring.ts")
+  // from 2027-01-30, day 31 -> 2027-01-31, then advance -> 2027-02-28
+  const n = nextOccurrence(31, new Date(Date.UTC(2027, 0, 30)))
+  expect(n.toISOString()).toBe("2027-01-31T00:00:00.000Z")
+  expect(advanceMonth(n, 31).toISOString()).toBe("2027-02-28T00:00:00.000Z")
+})
+
 test("balances are exact for amounts that break floats", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking, expense } = yield* setup

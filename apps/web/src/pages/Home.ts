@@ -1,4 +1,4 @@
-import { Account, Amount, BudgetStatus, EntryStatus, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, BudgetStatus, EntryStatus, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
@@ -112,6 +112,26 @@ class LoadBudgets extends Query.Service<LoadBudgets>()("app/Budgets", {
   )
 }
 
+class LoadRecurring extends Query.Service<LoadRecurring>()("app/Recurring", {
+  args: {},
+  success: Schema.Array(RecurringPayment),
+  staleTime: "30 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+        HttpClient.filterStatusOk
+      )
+      return () =>
+        client.get("/recurring").pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(RecurringPayment))),
+          Effect.orDie
+        )
+    })
+  )
+}
+
 const HomeMessage = UiSchema.TaggedEnum({
   ReceivedOverview: { overview: Overview }
 })
@@ -140,6 +160,10 @@ const HomeDef = Html.component({
     budgets: {
       query: LoadBudgets,
       args: () => ({ month: currentMonth() })
+    },
+    recurring: {
+      query: LoadRecurring,
+      args: () => ({})
     }
   }
 }).make({
@@ -194,6 +218,21 @@ const HomeDef = Html.component({
                 )
               )
       }),
+      h.h2("Recurring"),
+      AsyncResult.match(h.queries.recurring, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load recurring payments."),
+        onSuccess: ({ value }) =>
+          value.length === 0
+            ? h.p("No recurring payments yet.")
+            : h.ul.attr("aria-label", "Recurring payments").children(
+                value.map((r) =>
+                  h.li.key(r.id).children(
+                    `${r.description}: ${formatAmount(r.amount)} — next ${r.nextDate.toISOString().slice(0, 10)} (day ${r.dayOfMonth})`
+                  )
+                )
+              )
+      }),
       h.h2("Journal"),
       AsyncResult.match(h.queries.entries, {
         onInitial: () => h.p("Loading…"),
@@ -210,4 +249,4 @@ const HomeDef = Html.component({
     )
 })
 
-export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer])
+export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer, LoadRecurring.layer])

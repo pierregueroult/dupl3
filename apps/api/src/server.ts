@@ -1,4 +1,4 @@
-import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, Ledger, NewAccount, NewBudget, NewCategory, NewEntry, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, Ledger, NewAccount, NewBudget, NewCategory, NewEntry, NewRecurringPayment, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
 import { App, AppRoute } from "@dupl3/web"
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
@@ -33,6 +33,13 @@ const ReconciliationSchema = Schema.Struct({
   pendingCount: Schema.Number
 })
 const reconciliationJson = HttpServerResponse.schemaJson(ReconciliationSchema)
+const recurringJson = HttpServerResponse.schemaJson(RecurringPayment)
+const recurringListJson = HttpServerResponse.schemaJson(Schema.Array(RecurringPayment))
+const newRecurringBody = HttpServerRequest.schemaBodyJson(NewRecurringPayment)
+const recurringResultJson = HttpServerResponse.schemaJson(Schema.Struct({
+  processed: Schema.Number,
+  entries: Schema.Array(JournalEntry)
+}))
 const entryIdParam = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
 const newAccountBody = HttpServerRequest.schemaBodyJson(NewAccount)
 const newEntryBody = HttpServerRequest.schemaBodyJson(NewEntry)
@@ -198,6 +205,31 @@ const LedgerApi = HttpRouter.addAll([
     Effect.catchTag("CobolError", (e) =>
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
+  HttpRouter.route("POST", "/api/recurring", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* recurringJson(yield* ledger.addRecurring(yield* newRecurringBody))
+  }).pipe(
+    Effect.catchTags({
+      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      InvalidRecurring: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 422 }))
+    })
+  )),
+  HttpRouter.route("GET", "/api/recurring", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* recurringListJson(yield* ledger.listRecurring)
+  })),
+  HttpRouter.route("POST", "/api/recurring/process", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* recurringResultJson(yield* ledger.processRecurring())
+  }).pipe(
+    Effect.catchTags({
+      UnbalancedEntry: () => Effect.succeed(HttpServerResponse.text("unbalanced", { status: 500 })),
+      InvalidEntry: () => Effect.succeed(HttpServerResponse.text("invalid", { status: 500 })),
+      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+    })
+  )),
   HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
     const ledger = yield* Ledger
     const csv = entriesCsv(yield* ledger.listEntries)
@@ -253,11 +285,24 @@ const Pages = layerHttp(App, {
 </html>`
 }).pipe(Layer.provide(ApiClient))
 
+// Post due recurring payments once at startup.
+const ProcessRecurring = Layer.effectDiscard(
+  Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const result = yield* ledger.processRecurring().pipe(
+      Effect.orElseSucceed(() => ({ processed: 0, entries: [] as const }))
+    )
+    if (result.processed > 0) {
+      yield* Effect.log(`posted ${result.processed} recurring payment(s) at startup`)
+    }
+  })
+)
+
 // `layerHttp` adds a catch-all `GET *`; the API and static routes are more
 // specific, so they win. The ledger is one shared in-memory store for the
 // whole server; PostgreSQL will replace it behind the same interface.
 const Main = HttpRouter.serve(Layer.mergeAll(PingApi, LedgerApi, Static, Pages)).pipe(
-  Layer.provide(Ledger.layerMemory),
+  Layer.provide(Layer.provideMerge(ProcessRecurring, Ledger.layerMemory)),
   Layer.provide(BunHttpServer.layer({ hostname: "0.0.0.0", port }))
 )
 

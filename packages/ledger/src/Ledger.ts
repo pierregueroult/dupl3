@@ -5,6 +5,7 @@ import { Budget, BudgetStatus, InvalidBudget, NewBudget } from "./Budget.ts"
 import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
 import { CsvImportError, parseImportRows } from "./Csv.ts"
 import { EntryStatus, InvalidEntry, JournalEntry, NewEntry, UnknownEntry, UnbalancedEntry } from "./Entry.ts"
+import { InvalidRecurring, NewRecurringPayment, RecurringPayment, advanceMonth, nextOccurrence } from "./Recurring.ts"
 import { Cobol, CobolError, Summary } from "./Cobol.ts"
 
 export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory
@@ -31,6 +32,11 @@ export interface ReconciliationStatus {
   readonly pendingCount: number
 }
 
+export interface RecurringResult {
+  readonly processed: number
+  readonly entries: ReadonlyArray<JournalEntry>
+}
+
 // The double-entry journal. Posted entries are immutable: a correction is a
 // new entry with `reverses` pointing at the original.
 export class Ledger extends Context.Service<Ledger, {
@@ -49,6 +55,11 @@ export class Ledger extends Context.Service<Ledger, {
   readonly reconciliation: (
     accountId: string
   ) => Effect.Effect<ReconciliationStatus, CobolError>
+  readonly addRecurring: (
+    input: NewRecurringPayment
+  ) => Effect.Effect<RecurringPayment, UnknownAccount | UnknownCategory | InvalidRecurring>
+  readonly listRecurring: Effect.Effect<ReadonlyArray<RecurringPayment>>
+  readonly processRecurring: (now?: Date) => Effect.Effect<RecurringResult, PostError>
   readonly setBudget: (input: NewBudget) => Effect.Effect<Budget, UnknownCategory | InvalidBudget>
   readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
   readonly budgetStatus: (
@@ -70,6 +81,7 @@ export class Ledger extends Context.Service<Ledger, {
       const entries = yield* Ref.make<ReadonlyArray<JournalEntry>>([])
       const reconciled = yield* Ref.make<ReadonlyArray<string>>([])
       const budgets = yield* Ref.make<ReadonlyArray<Budget>>([])
+      const recurring = yield* Ref.make<ReadonlyArray<RecurringPayment>>([])
       const cobol = yield* Cobol
 
       const createAccount = (input: NewAccount): Effect.Effect<Account> =>
@@ -242,6 +254,66 @@ export class Ledger extends Context.Service<Ledger, {
         return yield* cobol.balancesFromCsv(csv)
       })
 
+      const addRecurring = (
+        input: NewRecurringPayment
+      ): Effect.Effect<RecurringPayment, UnknownAccount | UnknownCategory | InvalidRecurring> =>
+        Effect.gen(function*() {
+          const knownAccounts = new Set((yield* Ref.get(accounts)).map((a) => a.id))
+          if (!knownAccounts.has(input.accountId)) {
+            return yield* new UnknownAccount({ accountId: input.accountId })
+          }
+          const cats = yield* Ref.get(categories)
+          if (!cats.some((c) => c.id === input.categoryId)) {
+            return yield* new UnknownCategory({ categoryId: input.categoryId })
+          }
+          if (Amount.format(input.amount).startsWith("-") || Amount.isZero(input.amount)) {
+            return yield* new InvalidRecurring({ reason: "amount must be positive" })
+          }
+          const payment: RecurringPayment = {
+            id: crypto.randomUUID(),
+            ...input,
+            nextDate: nextOccurrence(input.dayOfMonth, new Date())
+          }
+          yield* Ref.update(recurring, (list) => [...list, payment])
+          return payment
+        })
+
+      const listRecurring = Ref.get(recurring)
+
+      // Posts one balanced entry per due date (nextDate <= now), then moves
+      // nextDate forward, so re-running never double-posts.
+      const processRecurring = (now: Date = new Date()): Effect.Effect<RecurringResult, PostError> =>
+        Effect.gen(function*() {
+          const recs = yield* Ref.get(recurring)
+          const cats = yield* Ref.get(categories)
+          const created: JournalEntry[] = []
+          for (const r of recs) {
+            const category = cats.find((c) => c.id === r.categoryId)
+            if (category === undefined) continue
+            let next = r.nextDate
+            while (next.getTime() <= now.getTime()) {
+              const entry = yield* postEntry({
+                id: crypto.randomUUID(),
+                date: next,
+                description: r.description,
+                postings: [
+                  { accountId: r.accountId, amount: Amount.negate(r.amount) },
+                  { accountId: category.accountId, amount: r.amount }
+                ],
+                categoryId: r.categoryId
+              })
+              created.push(entry)
+              next = advanceMonth(next, r.dayOfMonth)
+            }
+            if (next.getTime() !== r.nextDate.getTime()) {
+              yield* Ref.update(recurring, (list) =>
+                list.map((x) => (x.id === r.id ? { ...x, nextDate: next } : x))
+              )
+            }
+          }
+          return { processed: created.length, entries: created }
+        })
+
       // One budget per category: setting a budget for an existing category
       // replaces its amount.
       const setBudget = (input: NewBudget): Effect.Effect<Budget, UnknownCategory | InvalidBudget> =>
@@ -322,7 +394,7 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, setBudget, listBudgets, budgetStatus, balances, summary })
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, setBudget, listBudgets, budgetStatus, balances, summary })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }
