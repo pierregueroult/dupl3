@@ -1,0 +1,152 @@
+import { expect, test } from "bun:test"
+import { BunServices } from "@effect/platform-bun"
+import { Effect } from "effect"
+import * as Amount from "./Amount.ts"
+import { Ledger } from "./Ledger.ts"
+import type { Account } from "./Account.ts"
+
+const withLedger = <A, E>(effect: Effect.Effect<A, E, Ledger>) =>
+  Effect.runPromise(
+    effect.pipe(Effect.provide(Ledger.layerMemory), Effect.provide(BunServices.layer))
+  )
+
+const setup = Effect.gen(function*() {
+  const ledger = yield* Ledger
+  const checking = yield* ledger.createAccount({ name: "Checking", type: "Asset", currency: "EUR" })
+  const savings = yield* ledger.createAccount({ name: "Savings", type: "Asset", currency: "EUR" })
+  const expense = yield* ledger.createAccount({ name: "Food", type: "Expense", currency: "EUR" })
+  const income = yield* ledger.createAccount({ name: "Salary", type: "Income", currency: "EUR" })
+  return { ledger, checking, savings, expense, income }
+})
+
+test("amounts are exact decimals, never floats", () => {
+  const sum = Amount.sumAll([Amount.fromString("0.1"), Amount.fromString("0.2")])
+  expect(Amount.format(sum)).toBe("0.3")
+  expect(Amount.isZero(Amount.sumAll([Amount.fromString("0.1"), Amount.fromString("0.2"), Amount.fromString("-0.3")]))).toBe(true)
+})
+
+test("posting a balanced expense updates balances (computed by COBOL)", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, expense } = yield* setup
+    yield* ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Groceries",
+      postings: [
+        { accountId: expense.id, amount: Amount.fromString("42.10") },
+        { accountId: checking.id, amount: Amount.fromString("-42.10") }
+      ]
+    })
+    const balances = yield* ledger.balances
+    const byId = new Map(balances.map((b) => [b.accountId, b.balance]))
+    expect(Amount.format(byId.get(checking.id)!)).toBe("-42.1")
+    expect(Amount.format(byId.get(expense.id)!)).toBe("42.1")
+  }))
+})
+
+test("an unbalanced entry is rejected with its difference", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, expense } = yield* setup
+    const error = yield* Effect.flip(ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Broken",
+      postings: [
+        { accountId: expense.id, amount: Amount.fromString("10") },
+        { accountId: checking.id, amount: Amount.fromString("-9") }
+      ]
+    }))
+    expect(error._tag).toBe("UnbalancedEntry")
+    if (error._tag === "UnbalancedEntry") {
+      expect(error.difference).toBe("1")
+    }
+    expect((yield* ledger.listEntries)).toEqual([])
+  }))
+})
+
+test("an entry with a single posting is invalid", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const error = yield* Effect.flip(ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Lonely",
+      postings: [{ accountId: checking.id, amount: Amount.fromString("5") }]
+    }))
+    expect(error._tag).toBe("InvalidEntry")
+  }))
+})
+
+test("posting to an unknown account is rejected", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const error = yield* Effect.flip(ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Ghost",
+      postings: [
+        { accountId: "nope", amount: Amount.fromString("5") },
+        { accountId: checking.id, amount: Amount.fromString("-5") }
+      ]
+    }))
+    expect(error._tag).toBe("UnknownAccount")
+  }))
+})
+
+test("a transfer between two asset accounts is not income or expense", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, savings } = yield* setup
+    yield* ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Move to savings",
+      postings: [
+        { accountId: savings.id, amount: Amount.fromString("200") },
+        { accountId: checking.id, amount: Amount.fromString("-200") }
+      ]
+    })
+    const balances = yield* ledger.balances
+    const byId = new Map(balances.map((b) => [b.accountId, Amount.format(b.balance)]))
+    expect(byId.get(checking.id)).toBe("-200")
+    expect(byId.get(savings.id)).toBe("200")
+    expect(byId.has([...byId.keys()].find((k) => k.includes("Income")) ?? "")).toBe(false)
+  }))
+})
+
+test("posted entries are immutable", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, income } = yield* setup
+    const first = yield* ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Salary",
+      postings: [
+        { accountId: checking.id, amount: Amount.fromString("1000") },
+        { accountId: income.id, amount: Amount.fromString("-1000") }
+      ]
+    })
+    yield* ledger.post({
+      date: new Date("2026-12-07"),
+      description: "Second",
+      postings: [
+        { accountId: checking.id, amount: Amount.fromString("1") },
+        { accountId: income.id, amount: Amount.fromString("-1") }
+      ]
+    })
+    const entries = yield* ledger.listEntries
+    expect(entries.length).toBe(2)
+    expect(entries[0]).toEqual(first)
+  }))
+})
+
+test("balances are exact for amounts that break floats", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, expense } = yield* setup
+    yield* ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Float trap",
+      postings: [
+        { accountId: checking.id, amount: Amount.fromString("0.1") },
+        { accountId: checking.id, amount: Amount.fromString("0.2") },
+        { accountId: expense.id, amount: Amount.fromString("-0.3") }
+      ]
+    })
+    const balances = yield* ledger.balances
+    const checkingBalance = balances.find((b) => b.accountId === checking.id)!
+    expect(Amount.format(checkingBalance.balance)).toBe("0.3")
+  }))
+})

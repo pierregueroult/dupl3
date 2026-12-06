@@ -1,15 +1,21 @@
+import { Account, Amount, format as formatAmount } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
 import { Component, Query, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 
-const Pong = Schema.Struct({ message: Schema.String })
+const Balance = Schema.Struct({ accountId: Schema.String, balance: Amount })
 
-class Ping extends Query.Service<Ping>()("app/Ping", {
+const Overview = Schema.Struct({
+  accounts: Schema.Array(Account),
+  balances: Schema.Array(Balance)
+})
+
+class LoadOverview extends Query.Service<LoadOverview>()("app/Overview", {
   args: {},
-  success: Pong,
-  staleTime: "10 seconds"
+  success: Overview,
+  staleTime: "5 seconds"
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
@@ -18,16 +24,20 @@ class Ping extends Query.Service<Ping>()("app/Ping", {
         HttpClient.filterStatusOk
       )
       return () =>
-        client.get("/ping").pipe(
-          Effect.flatMap(HttpClientResponse.schemaBodyJson(Pong)),
-          Effect.orDie
-        )
+        Effect.all({
+          accounts: client.get("/accounts").pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(Account)))
+          ),
+          balances: client.get("/balances").pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(Balance)))
+          )
+        }).pipe(Effect.orDie)
     })
   )
 }
 
 const HomeMessage = UiSchema.TaggedEnum({
-  ReceivedPong: { message: Schema.String }
+  ReceivedOverview: { overview: Overview }
 })
 
 const HomeDef = Html.component({
@@ -35,29 +45,38 @@ const HomeDef = Html.component({
   model: Schema.Struct({}),
   message: HomeMessage,
   queries: {
-    pong: {
-      query: Ping,
+    overview: {
+      query: LoadOverview,
       args: () => ({}),
       onChange: (result) =>
         AsyncResult.isSuccess(result) && !result.waiting
-          ? HomeMessage.ReceivedPong({ message: result.value.message })
+          ? HomeMessage.ReceivedOverview({ overview: result.value })
           : undefined
     }
   }
 }).make({
   init: () => ({}),
   update: {
-    ReceivedPong: ($) => $.model
+    ReceivedOverview: ($) => $.model
   },
   view: (h) =>
     h.div(
       h.h1("Dupl3"),
-      AsyncResult.match(h.queries.pong, {
+      AsyncResult.match(h.queries.overview, {
         onInitial: () => h.p("Loading…"),
         onFailure: () => h.p.attr("role", "alert").children("API unreachable."),
-        onSuccess: ({ value }) => h.p(`API says: ${value.message}`)
+        onSuccess: ({ value }) => {
+          const balances = new Map(value.balances.map((b) => [b.accountId, formatAmount(b.balance)]))
+          return h.ul.attr("aria-label", "Accounts").children(
+            value.accounts.map((account) =>
+              h.li.key(account.id).children(
+                `${account.name} (${account.type}): ${balances.get(account.id) ?? "0"} ${account.currency}`
+              )
+            )
+          )
+        }
       })
     )
 })
 
-export const Home = Component.provide(HomeDef, Ping.layer)
+export const Home = Component.provide(HomeDef, LoadOverview.layer)

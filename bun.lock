@@ -14,6 +14,7 @@
       "name": "@dupl3/api",
       "version": "0.0.0",
       "dependencies": {
+        "@dupl3/ledger": "workspace:*",
         "@dupl3/web": "workspace:*",
         "@effect/platform-bun": "latest",
         "effect": "^4.2.0",
@@ -23,15 +24,28 @@
       "name": "@dupl3/web",
       "version": "0.0.0",
       "dependencies": {
+        "@dupl3/ledger": "workspace:*",
         "effect": "^4.2.0",
       },
       "devDependencies": {
         "vite": "^8.4.0",
       },
     },
+    "packages/ledger": {
+      "name": "@dupl3/ledger",
+      "version": "0.0.0",
+      "dependencies": {
+        "effect": "^4.2.0",
+      },
+      "devDependencies": {
+        "@effect/platform-bun": "latest",
+      },
+    },
   },
   "packages": {
     "@dupl3/api": ["@dupl3/api@workspace:apps/api"],
+
+    "@dupl3/ledger": ["@dupl3/ledger@workspace:packages/ledger"],
 
     "@dupl3/web": ["@dupl3/web@workspace:apps/web"],
 

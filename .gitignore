@@ -6,3 +6,4 @@ dist/
 .env.local
 .env.*.local
 apps/web/dist/
+packages/ledger/cobol/balances
