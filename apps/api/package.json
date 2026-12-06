@@ -1,0 +1,17 @@
+{
+  "name": "@dupl3/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run src/server.ts",
+    "start": "bun run src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dupl3/domain": "workspace:*",
+    "@dupl3/web": "workspace:*",
+    "@effect/platform-bun": "latest",
+    "effect": "^4.2.0"
+  }
+}
