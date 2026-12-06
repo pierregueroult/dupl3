@@ -1,0 +1,111 @@
+import { TOKEN_KEY } from "../api.ts"
+import { AppRoute } from "../routes.ts"
+import { Effect, Schema } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Command, Component, Router, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+
+const Nav = Router.navigable(AppRoute)
+
+const AuthResult = Schema.Struct({
+  user: Schema.Struct({ id: Schema.String, email: Schema.String }),
+  token: Schema.String
+})
+
+const LoginMessage = UiSchema.TaggedEnum({
+  UpdatedEmail: { email: Schema.String },
+  UpdatedPassword: { password: Schema.String },
+  ToggledMode: {},
+  SubmittedForm: {},
+  SucceededAuth: { token: Schema.String },
+  FailedAuth: { reason: Schema.String }
+})
+
+class DoAuth extends Command.Service<DoAuth>()("auth/DoAuth", {
+  args: {
+    email: Schema.String,
+    password: Schema.String,
+    mode: Schema.Literals(["login", "register"])
+  },
+  success: LoginMessage
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const raw = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api"))
+      )
+      return ({ email, password, mode }: { email: string; password: string; mode: "login" | "register" }) =>
+        HttpClientRequest.post(mode === "login" ? "/auth/login" : "/auth/register").pipe(
+          HttpClientRequest.bodyJsonUnsafe({ email, password }),
+          raw.execute,
+          Effect.flatMap((res) =>
+            Effect.gen(function*() {
+              if (res.status >= 400) {
+                const text = yield* Effect.tryPromise(async () => {
+                  const web = HttpClientResponse.toWeb(res)
+                  return web._tag === "Some" ? await web.value.text() : ""
+                })
+                return LoginMessage.FailedAuth({ reason: text })
+              }
+              const body = yield* HttpClientResponse.schemaBodyJson(AuthResult)(res)
+              localStorage.setItem(TOKEN_KEY, body.token)
+              return LoginMessage.SucceededAuth({ token: body.token })
+            })
+          ),
+          Effect.match({
+            onSuccess: (message) => message,
+            onFailure: () => LoginMessage.FailedAuth({ reason: "request failed" })
+          })
+        )
+    })
+  )
+}
+
+const LoginDef = Html.component({
+  name: "Login",
+  model: Schema.Struct({
+    email: Schema.String,
+    password: Schema.String,
+    mode: Schema.Literals(["login", "register"]),
+    error: Schema.NullOr(Schema.String)
+  }),
+  message: LoginMessage
+}).make({
+  init: () => ({ email: "", password: "", mode: "login" as const, error: null }),
+  update: {
+    UpdatedEmail: ($, { email }) => $.evolve({ email }),
+    UpdatedPassword: ($, { password }) => $.evolve({ password }),
+    ToggledMode: ($) => $.evolve({ mode: $.model.mode === "login" ? "register" : "login", error: null }),
+    SubmittedForm: ($) =>
+      $.run(DoAuth.make({ email: $.model.email, password: $.model.password, mode: $.model.mode })),
+    SucceededAuth: ($) => $.run(Nav.Index.push().pipe(Command.asNoop)),
+    FailedAuth: ($, { reason }) => $.evolve({ error: reason })
+  },
+  view: (h, model) =>
+    h.div(
+      h.h1("Dupl3"),
+      h.form.on("submit", LoginMessage.SubmittedForm()).children(
+        h.input
+          .attr("type", "email")
+          .attr("placeholder", "Email")
+          .attr("required", "true")
+          .value(model.email)
+          .on("input", ({ value }) => LoginMessage.UpdatedEmail({ email: value })),
+        h.input
+          .attr("type", "password")
+          .attr("placeholder", "Password (min 8 chars)")
+          .attr("required", "true")
+          .value(model.password)
+          .on("input", ({ value }) => LoginMessage.UpdatedPassword({ password: value })),
+        h.button.disabled(h.isRunning(DoAuth)).children(
+          model.mode === "login" ? "Log in" : "Create account"
+        ),
+        h.button.attr("type", "button").on("click", LoginMessage.ToggledMode()).children(
+          model.mode === "login" ? "Need an account? Register" : "Have an account? Log in"
+        ),
+        model.error !== null && h.p.attr("role", "alert").children(model.error)
+      )
+    )
+})
+
+export const LoginPage = Component.provide(LoginDef, DoAuth.layer)

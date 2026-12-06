@@ -1,4 +1,5 @@
-import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, Ledger, Loan, NewAccount, NewBudget, NewCategory, NewEntry, NewLoan, NewRecurringPayment, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, LedgerStore, Loan, NewAccount, NewBudget, NewCategory, NewEntry, NewLoan, NewRecurringPayment, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
+import { Auth, Credentials, Unauthorized, User } from "@dupl3/auth"
 import { App, AppRoute } from "@dupl3/web"
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
@@ -64,6 +65,75 @@ const SpendingSchema = Schema.Array(Schema.Struct({
 }))
 const spendingJson = HttpServerResponse.schemaJson(SpendingSchema)
 const entryIdParam = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
+
+// --- Auth -------------------------------------------------------------------
+
+const currentUser = Effect.gen(function*() {
+  const req = yield* HttpServerRequest.HttpServerRequest
+  const auth = yield* Auth
+  const header = req.headers["authorization"]
+  if (header === undefined || !header.startsWith("Bearer ")) {
+    return yield* new Unauthorized({ reason: "missing bearer token" })
+  }
+  return yield* auth.authenticate(header.slice("Bearer ".length))
+})
+
+// The authenticated user's isolated ledger (workspace).
+const ledgerFor = Effect.gen(function*() {
+  const user = yield* currentUser
+  const store = yield* LedgerStore
+  return yield* store.forUser(user.id)
+})
+
+// Every route answers 401 on Unauthorized.
+const AuthMiddleware = HttpRouter.middleware<{ handles: Unauthorized }>()(
+  Effect.succeed((effect) =>
+    effect.pipe(
+      Effect.catchTag("Unauthorized", (e) =>
+        Effect.succeed(HttpServerResponse.text(e.reason, { status: 401 })))
+    )
+  ),
+  { global: true }
+)
+
+const authResultJson = HttpServerResponse.schemaJson(Schema.Struct({
+  user: User,
+  token: Schema.String
+}))
+const userJson = HttpServerResponse.schemaJson(User)
+const credentialsBody = HttpServerRequest.schemaBodyJson(Credentials)
+
+const AuthApi = HttpRouter.addAll([
+  HttpRouter.route("POST", "/api/auth/register", Effect.gen(function*() {
+    const auth = yield* Auth
+    const result = yield* auth.register(yield* credentialsBody)
+    return yield* authResultJson(result)
+  }).pipe(
+    Effect.catchTags({
+      DuplicateEmail: (e) =>
+        Effect.succeed(HttpServerResponse.text(`email already registered: ${e.email}`, { status: 409 })),
+      WeakPassword: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 422 }))
+    })
+  )),
+  HttpRouter.route("POST", "/api/auth/login", Effect.gen(function*() {
+    const auth = yield* Auth
+    const result = yield* auth.login(yield* credentialsBody)
+    return yield* authResultJson(result)
+  }).pipe(
+    Effect.catchTag("InvalidCredentials", (e) =>
+      Effect.succeed(HttpServerResponse.text(e.reason, { status: 401 })))
+  )),
+  HttpRouter.route("POST", "/api/auth/logout", Effect.gen(function*() {
+    const auth = yield* Auth
+    const req = yield* HttpServerRequest.HttpServerRequest
+    const header = req.headers["authorization"] ?? ""
+    yield* auth.logout(header.replace(/^Bearer /, ""))
+    return HttpServerResponse.empty({ status: 204 })
+  })),
+  HttpRouter.route("GET", "/api/auth/me", Effect.gen(function*() {
+    return yield* userJson(yield* currentUser)
+  }))
+])
 const newAccountBody = HttpServerRequest.schemaBodyJson(NewAccount)
 const newEntryBody = HttpServerRequest.schemaBodyJson(NewEntry)
 const Balance = Schema.Struct({ accountId: Schema.String, balance: Amount })
@@ -123,15 +193,15 @@ const entriesCsv = (entries: ReadonlyArray<JournalEntry>): string => {
 
 const LedgerApi = HttpRouter.addAll([
   HttpRouter.route("POST", "/api/accounts", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* accountJson(yield* ledger.createAccount(yield* newAccountBody))
   })),
   HttpRouter.route("GET", "/api/accounts", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* accountsJson(yield* ledger.listAccounts)
   })),
   HttpRouter.route("POST", "/api/entries", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* entryJson(yield* ledger.post(yield* newEntryBody))
   }).pipe(
     Effect.catchTags({
@@ -142,11 +212,11 @@ const LedgerApi = HttpRouter.addAll([
     })
   )),
   HttpRouter.route("GET", "/api/entries", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* entriesJson(yield* ledger.listEntries)
   })),
   HttpRouter.route("POST", "/api/entries/:id/reconcile", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const { id } = yield* entryIdParam
     yield* ledger.reconcile(id)
     return HttpServerResponse.empty({ status: 204 })
@@ -154,7 +224,7 @@ const LedgerApi = HttpRouter.addAll([
     Effect.catchTag("UnknownEntry", () => Effect.succeed(HttpServerResponse.empty({ status: 404 })))
   )),
   HttpRouter.route("DELETE", "/api/entries/:id/reconcile", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const { id } = yield* entryIdParam
     yield* ledger.unreconcile(id)
     return HttpServerResponse.empty({ status: 204 })
@@ -162,7 +232,7 @@ const LedgerApi = HttpRouter.addAll([
     Effect.catchTag("UnknownEntry", () => Effect.succeed(HttpServerResponse.empty({ status: 404 })))
   )),
   HttpRouter.route("GET", "/api/accounts/:id/reconciliation", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const { id } = yield* entryIdParam
     return yield* reconciliationJson(yield* ledger.reconciliation(id))
   }).pipe(
@@ -170,25 +240,25 @@ const LedgerApi = HttpRouter.addAll([
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("GET", "/api/balances", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* balancesJson(yield* ledger.balances)
   }).pipe(
     Effect.catchTag("CobolError", (e) =>
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("POST", "/api/categories", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* categoryJson(yield* ledger.createCategory(yield* newCategoryBody))
   }).pipe(
     Effect.catchTag("DuplicateCategory", (e) =>
       Effect.succeed(HttpServerResponse.text(`category already exists: ${e.name}`, { status: 409 })))
   )),
   HttpRouter.route("GET", "/api/categories", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* categoriesJson(yield* ledger.listCategories)
   })),
   HttpRouter.route("POST", "/api/import", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const body = yield* importBody
     return yield* importResultJson(yield* ledger.importCsv(body))
   }).pipe(
@@ -200,14 +270,14 @@ const LedgerApi = HttpRouter.addAll([
     })
   )),
   HttpRouter.route("GET", "/api/summary", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* summaryJson(yield* ledger.summary)
   }).pipe(
     Effect.catchTag("CobolError", (e) =>
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("POST", "/api/budgets", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* budgetJson(yield* ledger.setBudget(yield* newBudgetBody))
   }).pipe(
     Effect.catchTags({
@@ -216,11 +286,11 @@ const LedgerApi = HttpRouter.addAll([
     })
   )),
   HttpRouter.route("GET", "/api/budgets", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* budgetsJson(yield* ledger.listBudgets)
   })),
   HttpRouter.route("GET", "/api/budgets/status", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const { month } = yield* monthParam
     const m = month ?? new Date().toISOString().slice(0, 7)
     return yield* budgetStatusJson(yield* ledger.budgetStatus(m))
@@ -229,7 +299,7 @@ const LedgerApi = HttpRouter.addAll([
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("POST", "/api/recurring", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* recurringJson(yield* ledger.addRecurring(yield* newRecurringBody))
   }).pipe(
     Effect.catchTags({
@@ -239,11 +309,11 @@ const LedgerApi = HttpRouter.addAll([
     })
   )),
   HttpRouter.route("GET", "/api/recurring", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* recurringListJson(yield* ledger.listRecurring)
   })),
   HttpRouter.route("POST", "/api/recurring/process", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* recurringResultJson(yield* ledger.processRecurring())
   }).pipe(
     Effect.catchTags({
@@ -254,7 +324,7 @@ const LedgerApi = HttpRouter.addAll([
     })
   )),
   HttpRouter.route("GET", "/api/forecast", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const { until } = yield* untilParam
     const untilDate = until !== undefined
       ? new Date(`${until}T00:00:00.000Z`)
@@ -265,7 +335,7 @@ const LedgerApi = HttpRouter.addAll([
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("POST", "/api/loans", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* loanJson(yield* ledger.createLoan(yield* newLoanBody))
   }).pipe(
     Effect.catchTags({
@@ -276,11 +346,11 @@ const LedgerApi = HttpRouter.addAll([
     })
   )),
   HttpRouter.route("GET", "/api/loans", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* loansJson(yield* ledger.listLoans)
   })),
   HttpRouter.route("POST", "/api/loans/process", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     return yield* recurringResultJson(yield* ledger.processLoans())
   }).pipe(
     Effect.catchTags({
@@ -291,7 +361,7 @@ const LedgerApi = HttpRouter.addAll([
     })
   )),
   HttpRouter.route("GET", "/api/spending", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const { month } = yield* monthParam
     const m = month ?? new Date().toISOString().slice(0, 7)
     return yield* spendingJson(yield* ledger.spendingByCategory(m))
@@ -300,7 +370,7 @@ const LedgerApi = HttpRouter.addAll([
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
-    const ledger = yield* Ledger
+    const ledger = yield* ledgerFor
     const csv = entriesCsv(yield* ledger.listEntries)
     return HttpServerResponse.text(csv, {
       contentType: "text/csv; charset=utf-8",
@@ -354,18 +424,22 @@ const Pages = layerHttp(App, {
 </html>`
 }).pipe(Layer.provide(ApiClient))
 
-// Post due recurring payments and loan installments once at startup.
+// Post due recurring payments and loan installments for every user at startup.
 const ProcessRecurring = Layer.effectDiscard(
   Effect.gen(function*() {
-    const ledger = yield* Ledger
-    const result = yield* ledger.processRecurring().pipe(
-      Effect.orElseSucceed(() => ({ processed: 0, entries: [] as const }))
-    )
-    const loans = yield* ledger.processLoans().pipe(
-      Effect.orElseSucceed(() => ({ processed: 0, entries: [] as const }))
-    )
-    if (result.processed > 0 || loans.processed > 0) {
-      yield* Effect.log(`startup: posted ${result.processed} recurring, ${loans.processed} loan installment(s)`)
+    const auth = yield* Auth
+    const store = yield* LedgerStore
+    for (const user of yield* auth.listUsers) {
+      const ledger = yield* store.forUser(user.id)
+      const result = yield* ledger.processRecurring().pipe(
+        Effect.orElseSucceed(() => ({ processed: 0, entries: [] as const }))
+      )
+      const loans = yield* ledger.processLoans().pipe(
+        Effect.orElseSucceed(() => ({ processed: 0, entries: [] as const }))
+      )
+      if (result.processed > 0 || loans.processed > 0) {
+        yield* Effect.log(`startup [${user.email}]: posted ${result.processed} recurring, ${loans.processed} loan installment(s)`)
+      }
     }
   })
 )
@@ -373,8 +447,10 @@ const ProcessRecurring = Layer.effectDiscard(
 // `layerHttp` adds a catch-all `GET *`; the API and static routes are more
 // specific, so they win. The ledger is one shared in-memory store for the
 // whole server; PostgreSQL will replace it behind the same interface.
-const Main = HttpRouter.serve(Layer.mergeAll(PingApi, LedgerApi, Static, Pages)).pipe(
-  Layer.provide(Layer.provideMerge(ProcessRecurring, Ledger.layerMemory)),
+const Main = HttpRouter.serve(
+  Layer.mergeAll(AuthMiddleware, PingApi, AuthApi, LedgerApi, Static, Pages)
+).pipe(
+  Layer.provide(Layer.provideMerge(ProcessRecurring, Layer.mergeAll(Auth.layerMemory, LedgerStore.layer))),
   Layer.provide(BunHttpServer.layer({ hostname: "0.0.0.0", port }))
 )
 

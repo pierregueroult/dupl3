@@ -1,6 +1,7 @@
 import { Account, Amount, BudgetStatus, EntryStatus, Loan, RecurringPayment, format as formatAmount, zero as zeroAmount } from "@dupl3/ledger"
 import { BigDecimal, Effect, Schema } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpClientResponse } from "effect/http"
+import { authedClient } from "../api.ts"
 import { AsyncResult } from "effect/reactivity"
 import { Component, Query, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
@@ -19,10 +20,7 @@ class LoadOverview extends Query.Service<LoadOverview>()("app/Overview", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return () =>
         Effect.all({
           accounts: client.get("/accounts").pipe(
@@ -43,10 +41,7 @@ class LoadEntries extends Query.Service<LoadEntries>()("app/Entries", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return () =>
         client.get("/entries").pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(EntryStatus))),
@@ -77,10 +72,7 @@ class LoadSummary extends Query.Service<LoadSummary>()("app/Summary", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return () =>
         client.get("/summary").pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(SummarySchema)),
@@ -99,10 +91,7 @@ class LoadBudgets extends Query.Service<LoadBudgets>()("app/Budgets", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return ({ month }) =>
         client.get("/budgets/status", { urlParams: { month } }).pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(BudgetStatus))),
@@ -119,10 +108,7 @@ class LoadRecurring extends Query.Service<LoadRecurring>()("app/Recurring", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return () =>
         client.get("/recurring").pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(RecurringPayment))),
@@ -150,10 +136,7 @@ class LoadForecast extends Query.Service<LoadForecast>()("app/Forecast", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return ({ until }) =>
         client.get("/forecast", { urlParams: { until } }).pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(ForecastSchema)),
@@ -170,10 +153,7 @@ class LoadLoans extends Query.Service<LoadLoans>()("app/Loans", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return () =>
         client.get("/loans").pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(Loan))),
@@ -196,10 +176,7 @@ class LoadSpending extends Query.Service<LoadSpending>()("app/Spending", {
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function*() {
-      const client = (yield* HttpClient.HttpClient).pipe(
-        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
-        HttpClient.filterStatusOk
-      )
+      const client = yield* authedClient
       return ({ month }) =>
         client.get("/spending", { urlParams: { month } }).pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(SpendingSchema)),

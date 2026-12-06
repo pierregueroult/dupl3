@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@dupl3/auth": "workspace:*",
     "@dupl3/ledger": "workspace:*",
     "@dupl3/web": "workspace:*",
     "@effect/platform-bun": "latest",

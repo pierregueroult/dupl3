@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import { Head, Router, UiSchema } from "effect/ui"
 import { Html, HtmlHead } from "effect/ui/html"
 import { Home } from "./pages/Home.ts"
+import { LoginPage } from "./pages/Login.ts"
 import { AppRoute } from "./routes.ts"
 
 export const AppMessage = UiSchema.TaggedEnum({
@@ -31,6 +32,7 @@ export const App = Html.component({
       h.main(
         AppRoute.match(route, {
           Index: (r) => Home(h, { key: AppRoute.printPath(r) }),
+          Login: (r) => LoginPage(h, { key: AppRoute.printPath(r) }),
           NotFound: () => h.section(h.h1("Page not found"))
         })
       )

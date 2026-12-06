@@ -96,9 +96,9 @@ export class Ledger extends Context.Service<Ledger, {
 }>()("dupl3/Ledger") {
   // In-memory implementation. PostgreSQL becomes the authoritative store
   // behind this same service interface.
-  static readonly layerMemory = Layer.effect(
-    Ledger,
-    Effect.gen(function*() {
+  // Builds one in-memory ledger instance (one workspace). `layerMemory` is a
+  // single shared instance; `LedgerStore` builds one per user.
+  static readonly makeMemory = Effect.gen(function*() {
       const accounts = yield* Ref.make<ReadonlyArray<Account>>([])
       const categories = yield* Ref.make<ReadonlyArray<Category>>([])
       const entries = yield* Ref.make<ReadonlyArray<JournalEntry>>([])
@@ -573,8 +573,11 @@ export class Ledger extends Context.Service<Ledger, {
       })
 
       return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, createLoan, listLoans, processLoans, setBudget, listBudgets, budgetStatus, spendingByCategory, balances, summary })
-    })
-  ).pipe(Layer.provide(Cobol.layer))
+  })
+
+  static readonly layerMemory = Layer.effect(Ledger, Ledger.makeMemory).pipe(
+    Layer.provide(Cobol.layer)
+  )
 }
 
 const isNegative = (a: Amount.Amount): boolean => Amount.format(a).startsWith("-")
