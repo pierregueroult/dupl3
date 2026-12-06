@@ -10,7 +10,7 @@
     "dev": "bun run --filter '*' dev",
     "build": "bun run --filter '*' build",
     "typecheck": "bun run --filter '*' typecheck",
-    "test": "bun test",
+    "test": "bun test packages apps",
     "effect:pull": "git fetch --depth 1 https://github.com/Effect-TS/effect.git main && git subtree pull --prefix=repos/effect FETCH_HEAD --squash"
   },
   "devDependencies": {
