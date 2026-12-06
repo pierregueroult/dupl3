@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Ref, Schema } from "effect"
 import * as Amount from "./Amount.ts"
-import { Account, NewAccount, UnknownAccount } from "./Account.ts"
+import { Account, Currency, NewAccount, UnknownAccount } from "./Account.ts"
 import { Budget, BudgetStatus, InvalidBudget, NewBudget } from "./Budget.ts"
 import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
 import { CsvImportError, parseImportRows } from "./Csv.ts"
@@ -8,8 +8,9 @@ import { EntryStatus, InvalidEntry, JournalEntry, NewEntry, UnknownEntry, Unbala
 import { InvalidRecurring, NewRecurringPayment, RecurringPayment, advanceMonth, nextOccurrence } from "./Recurring.ts"
 import { InvalidLoan, Loan, NewLoan } from "./Loan.ts"
 import { Cobol, CobolError, Summary } from "./Cobol.ts"
+import { Workspace } from "./Workspace.ts"
 
-export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory
+export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory | CobolError
 
 // A persistence-layer failure (e.g. SQL), surfaced by store implementations.
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
@@ -59,11 +60,17 @@ export interface AccountForecast {
 // The double-entry journal. Posted entries are immutable: a correction is a
 // new entry with `reverses` pointing at the original.
 export class Ledger extends Context.Service<Ledger, {
+  // The workspace this ledger belongs to (isolation boundary).
+  readonly workspace: Workspace
   readonly createAccount: (input: NewAccount) => Effect.Effect<Account>
   readonly listAccounts: Effect.Effect<ReadonlyArray<Account>>
   readonly createCategory: (input: NewCategory) => Effect.Effect<Category, DuplicateCategory>
   readonly listCategories: Effect.Effect<ReadonlyArray<Category>>
   readonly post: (entry: NewEntry) => Effect.Effect<JournalEntry, PostError>
+  // Correction of a posted entry: a new entry with negated postings and
+  // `reverses` pointing at the original. Idempotent: reversing twice returns
+  // the same reversal entry.
+  readonly reverse: (entryId: string) => Effect.Effect<JournalEntry, UnknownEntry | PostError>
   readonly importCsv: (input: {
     accountId: string
     csv: string
@@ -103,7 +110,9 @@ export class Ledger extends Context.Service<Ledger, {
   // behind this same service interface.
   // Builds one in-memory ledger instance (one workspace). `layerMemory` is a
   // single shared instance; `LedgerStore` builds one per user.
-  static readonly makeMemory = Effect.gen(function*() {
+  static readonly makeMemory = (
+    workspace: Workspace = { id: "memory", name: "In-memory workspace" }
+  ) => Effect.gen(function*() {
       const accounts = yield* Ref.make<ReadonlyArray<Account>>([])
       const categories = yield* Ref.make<ReadonlyArray<Category>>([])
       const entries = yield* Ref.make<ReadonlyArray<JournalEntry>>([])
@@ -212,19 +221,51 @@ export class Ledger extends Context.Service<Ledger, {
               return yield* new UnknownCategory({ categoryId: entry.categoryId })
             }
           }
-          const total = Amount.sumAll(entry.postings.map((p) => p.amount))
-          if (!Amount.isZero(total)) {
+          // Balance, amount validity and overflow are verified by the COBOL
+          // engine (validate.cob), not by in-process arithmetic.
+          const validation = yield* cobol.validateEntry({
+            id: entry.id,
+            postings: entry.postings.map((p) => ({ accountId: p.accountId, amount: Amount.format(p.amount) }))
+          })
+          if (validation.status === "UNBALANCED") {
             return yield* new UnbalancedEntry({
               entryId: entry.id,
-              difference: Amount.format(total)
+              difference: validation.difference ?? Amount.format(Amount.sumAll(entry.postings.map((p) => p.amount)))
             })
+          }
+          if (validation.status !== "OK") {
+            return yield* new InvalidEntry({ entryId: entry.id, reason: validation.reason ?? validation.status })
           }
           yield* Ref.update(entries, (list) => [...list, entry])
           return entry
         })
 
       const post = (input: NewEntry): Effect.Effect<JournalEntry, PostError> =>
-        postEntry({ id: crypto.randomUUID(), ...input })
+        Effect.gen(function*() {
+          // Duplicate submission of the same operation returns the original.
+          if (input.idempotencyKey !== undefined) {
+            const existing = (yield* Ref.get(entries)).find((e) => e.idempotencyKey === input.idempotencyKey)
+            if (existing !== undefined) return existing
+          }
+          return yield* postEntry({ id: crypto.randomUUID(), ...input })
+        })
+
+      const reverse = (entryId: string): Effect.Effect<JournalEntry, UnknownEntry | PostError> =>
+        Effect.gen(function*() {
+          const all = yield* Ref.get(entries)
+          const original = all.find((e) => e.id === entryId)
+          if (original === undefined) return yield* new UnknownEntry({ entryId })
+          const existing = all.find((e) => e.reverses === entryId)
+          if (existing !== undefined) return existing
+          return yield* postEntry({
+            id: crypto.randomUUID(),
+            date: new Date(),
+            description: `Reversal: ${original.description}`,
+            postings: original.postings.map((p) => ({ accountId: p.accountId, amount: Amount.negate(p.amount) })),
+            categoryId: original.categoryId,
+            reverses: entryId
+          })
+        })
 
       // One bank-statement row becomes one balanced entry: the target account
       // moves by `amount`, the category's account moves by `-amount`.
@@ -379,7 +420,7 @@ export class Ledger extends Context.Service<Ledger, {
       const findOrCreateCategory = (
         name: string,
         accountType: "Expense" | "Income",
-        currency: string
+        currency: Currency
       ): Effect.Effect<Category, DuplicateCategory> =>
         Effect.gen(function*() {
           const all = yield* Ref.get(categories)
@@ -577,10 +618,10 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, createLoan, listLoans, processLoans, setBudget, listBudgets, budgetStatus, spendingByCategory, balances, summary })
+      return Ledger.of({ workspace, createAccount, listAccounts, createCategory, listCategories, post, reverse, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, createLoan, listLoans, processLoans, setBudget, listBudgets, budgetStatus, spendingByCategory, balances, summary })
   })
 
-  static readonly layerMemory = Layer.effect(Ledger, Ledger.makeMemory).pipe(
+  static readonly layerMemory = Layer.effect(Ledger, Ledger.makeMemory()).pipe(
     Layer.provide(Cobol.layer)
   )
 }

@@ -92,7 +92,73 @@ const statements = [
     capital numeric not null,
     balance numeric not null,
     primary key (loan_id, month)
-  )`
+  )`,
+  // One workspace per user, seeded at registration.
+  `create table if not exists workspaces (
+    id text primary key references users(id) on delete cascade,
+    name text not null
+  )`,
+  // Idempotent submission of operations: same key within a workspace never
+  // creates a duplicate entry.
+  `alter table entries add column if not exists idempotency_key text`,
+  `create unique index if not exists entries_user_idempotency on entries (user_id, idempotency_key) where idempotency_key is not null`,
+  // Amounts are bounded fixed-point: numeric(38,10) with at most 4 decimals
+  // (matching the COBOL PIC S9(12)V9(4) arithmetic), so overflow or
+  // over-precision is rejected by the database itself.
+  `alter table postings alter column amount type numeric(38,10)`,
+  `do $$ begin alter table postings add constraint postings_amount_valid check (amount = trunc(amount, 4) and abs(amount) < 1000000000000); exception when duplicate_object then null; end $$`,
+  // Posted journal entries and their postings are immutable at the database
+  // boundary: corrections are new (reversal) entries.
+  `create or replace function dupl3_immutable() returns trigger as $$ begin raise exception 'posted journal entries and postings are immutable'; end $$ language plpgsql`,
+  `drop trigger if exists entries_immutable on entries`,
+  `create trigger entries_immutable before update or delete on entries for each row execute function dupl3_immutable()`,
+  `drop trigger if exists postings_immutable on postings`,
+  `create trigger postings_immutable before update or delete on postings for each row execute function dupl3_immutable()`,
+  // Balance invariant at the database boundary: every entry has at least two
+  // postings summing to zero (checked at commit, once all postings exist).
+  `create or replace function dupl3_check_entry() returns trigger as $$ declare cnt int; total numeric; begin select count(*), coalesce(sum(amount), 0) into cnt, total from postings where entry_id = new.id; if cnt < 2 then raise exception 'entry % needs at least two postings', new.id; end if; if total <> 0 then raise exception 'entry % is unbalanced, difference %', new.id, total; end if; return null; end $$ language plpgsql`,
+  `drop trigger if exists entries_balanced on entries`,
+  `create constraint trigger entries_balanced after insert on entries deferrable initially deferred for each row execute function dupl3_check_entry()`,
+  // Workspace isolation at the database boundary: no row may reference an
+  // account/category of another workspace.
+  `create or replace function dupl3_workspace_refs() returns trigger as $$ begin
+    if tg_table_name = 'postings' then
+      if not exists (select 1 from accounts a join entries e on e.id = new.entry_id where a.id = new.account_id and a.user_id = e.user_id) then
+        raise exception 'posting references an account of another workspace';
+      end if;
+    end if;
+    if tg_table_name = 'entries' then
+      if new.category_id is not null and not exists (select 1 from categories c where c.id = new.category_id and c.user_id = new.user_id) then
+        raise exception 'entry references a category of another workspace';
+      end if;
+    end if;
+    if tg_table_name = 'budgets' then
+      if not exists (select 1 from categories c where c.id = new.category_id and c.user_id = new.user_id) then
+        raise exception 'budget references a category of another workspace';
+      end if;
+    end if;
+    if tg_table_name = 'recurring_payments' then
+      if not exists (select 1 from accounts a where a.id = new.account_id and a.user_id = new.user_id) or not exists (select 1 from categories c where c.id = new.category_id and c.user_id = new.user_id) then
+        raise exception 'recurring payment references another workspace';
+      end if;
+    end if;
+    if tg_table_name = 'loans' then
+      if (select count(*) from accounts a where a.id in (new.asset_account_id, new.liability_account_id, new.interest_account_id) and a.user_id = new.user_id) <> 3 then
+        raise exception 'loan references an account of another workspace';
+      end if;
+    end if;
+    return new;
+  end $$ language plpgsql`,
+  `drop trigger if exists workspace_refs on postings`,
+  `create trigger workspace_refs before insert on postings for each row execute function dupl3_workspace_refs()`,
+  `drop trigger if exists workspace_refs on entries`,
+  `create trigger workspace_refs before insert on entries for each row execute function dupl3_workspace_refs()`,
+  `drop trigger if exists workspace_refs on budgets`,
+  `create trigger workspace_refs before insert on budgets for each row execute function dupl3_workspace_refs()`,
+  `drop trigger if exists workspace_refs on recurring_payments`,
+  `create trigger workspace_refs before insert on recurring_payments for each row execute function dupl3_workspace_refs()`,
+  `drop trigger if exists workspace_refs on loans`,
+  `create trigger workspace_refs before insert on loans for each row execute function dupl3_workspace_refs()`
 ]
 
 export const migrations = Effect.gen(function*() {

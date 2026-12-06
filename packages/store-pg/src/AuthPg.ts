@@ -39,7 +39,11 @@ export const makeAuthPg = Effect.gen(function*() {
       if (existing.length > 0) return yield* new A.DuplicateEmail({ email })
       const passwordHash = yield* hash(credentials.password)
       const id = crypto.randomUUID()
-      yield* sql`insert into users ${sql.insert({ id, email, password_hash: passwordHash })}`
+      yield* sql.withTransaction(Effect.gen(function*() {
+        yield* sql`insert into users ${sql.insert({ id, email, password_hash: passwordHash })}`
+        // Every user gets exactly one workspace, seeded at registration.
+        yield* sql`insert into workspaces ${sql.insert({ id, name: "Personal workspace" })}`
+      }))
       const token = yield* issueSession(id)
       return { user: { id, email }, token }
     })

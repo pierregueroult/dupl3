@@ -19,6 +19,7 @@ const toEntry = (r: any, postings: ReadonlyArray<L.Posting>, reconciled: boolean
     postings: postings.map((p) => ({ accountId: p.accountId, amount: L.format(p.amount) })),
     categoryId: r.category_id ?? undefined,
     reverses: r.reverses ?? undefined,
+    idempotencyKey: r.idempotency_key ?? undefined,
     reconciled
   } as any)
 const toBudget = (r: any): L.Budget =>
@@ -57,10 +58,16 @@ const toLoan = (r: any, schedule: ReadonlyArray<L.AmortLine>): L.Loan =>
 type LedgerService = ReturnType<typeof L.Ledger.of>
 
 // One PostgreSQL-backed ledger for one user (workspace).
-export const makePg = (userId: string): Effect.Effect<LedgerService, L.StoreError, SqlClient.SqlClient | L.Cobol> =>
+export const makePg = (userId: string): Effect.Effect<LedgerService, any, SqlClient.SqlClient | L.Cobol> =>
   Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     const cobol = yield* L.Cobol
+
+    const workspaceRows = yield* sql`select name from workspaces where id = ${userId}`
+    const workspace: L.Workspace = {
+      id: userId,
+      name: (workspaceRows as any[])[0]?.name ?? "Personal workspace"
+    }
 
     const listAccounts = Effect.map(
       sql`select id, name, type, currency from accounts where user_id = ${userId} order by name`,
@@ -89,7 +96,7 @@ export const makePg = (userId: string): Effect.Effect<LedgerService, L.StoreErro
         return Schema.decodeSync(L.Category)({ id, name: input.name, accountId: account.id } as any)
       })
 
-    const findOrCreateCategory = (name: string, accountType: "Expense" | "Income", currency: string) =>
+    const findOrCreateCategory = (name: string, accountType: "Expense" | "Income", currency: L.Currency) =>
       Effect.gen(function*() {
         const all = yield* listCategories
         const found = all.find((c) => c.name.toLowerCase() === name.toLowerCase())
@@ -126,10 +133,23 @@ export const makePg = (userId: string): Effect.Effect<LedgerService, L.StoreErro
             return yield* new L.UnknownCategory({ categoryId: entry.categoryId })
           }
         }
-        const total = L.sumAll(entry.postings.map((p) => p.amount))
-        if (!L.isZero(total)) {
-          return yield* new L.UnbalancedEntry({ entryId: entry.id, difference: L.format(total) })
+        // Balance, amount validity and overflow are verified by the COBOL
+        // engine (validate.cob); the database re-checks them at commit.
+        const validation = yield* cobol.validateEntry({
+          id: entry.id,
+          postings: entry.postings.map((p) => ({ accountId: p.accountId, amount: L.format(p.amount) }))
+        })
+        if (validation.status === "UNBALANCED") {
+          return yield* new L.UnbalancedEntry({
+            entryId: entry.id,
+            difference: validation.difference ?? L.format(L.sumAll(entry.postings.map((p) => p.amount)))
+          })
         }
+        if (validation.status !== "OK") {
+          return yield* new L.InvalidEntry({ entryId: entry.id, reason: validation.reason ?? validation.status })
+        }
+        // Atomic write: entry + all postings in one transaction; the deferred
+        // constraint trigger re-verifies balance at commit.
         yield* sql.withTransaction(Effect.gen(function*() {
           yield* sql`insert into entries ${sql.insert({
             id: entry.id,
@@ -137,7 +157,8 @@ export const makePg = (userId: string): Effect.Effect<LedgerService, L.StoreErro
             date: entry.date.toISOString(),
             description: entry.description,
             category_id: entry.categoryId ?? null,
-            reverses: entry.reverses ?? null
+            reverses: entry.reverses ?? null,
+            idempotency_key: entry.idempotencyKey ?? null
           })}`
           for (const p of entry.postings) {
             yield* sql`insert into postings ${sql.insert({
@@ -150,7 +171,42 @@ export const makePg = (userId: string): Effect.Effect<LedgerService, L.StoreErro
         return entry
       })
 
-    const post = (input: L.NewEntry) => postEntry({ id: crypto.randomUUID(), ...input })
+    const entryById = (id: string) =>
+      Effect.gen(function*() {
+        const rows = yield* sql`select id, date, description, category_id, reverses, idempotency_key from entries where id = ${id} and user_id = ${userId}`
+        const r = (rows as any[])[0]
+        if (r === undefined) return undefined
+        const postings = yield* sql`select account_id, amount from postings where entry_id = ${id}`
+        return toEntry(r, (postings as any[]).map((p) => ({ accountId: p.account_id, amount: toAmount(p.amount) })), false)
+      })
+
+    const post = (input: L.NewEntry) =>
+      Effect.gen(function*() {
+        // Duplicate submission of the same operation returns the original.
+        if (input.idempotencyKey !== undefined) {
+          const rows = yield* sql`select id from entries where user_id = ${userId} and idempotency_key = ${input.idempotencyKey}`
+          const existing = (rows as any[])[0]
+          if (existing !== undefined) return yield* entryById(existing.id)
+        }
+        return yield* postEntry({ id: crypto.randomUUID(), ...input })
+      })
+
+    const reverse = (entryId: string) =>
+      Effect.gen(function*() {
+        const original = yield* entryById(entryId)
+        if (original === undefined) return yield* new L.UnknownEntry({ entryId })
+        const existingRows = yield* sql`select id from entries where user_id = ${userId} and reverses = ${entryId}`
+        const existing = (existingRows as any[])[0]
+        if (existing !== undefined) return yield* entryById(existing.id)
+        return yield* postEntry({
+          id: crypto.randomUUID(),
+          date: new Date(),
+          description: `Reversal: ${original.description}`,
+          postings: original.postings.map((p) => ({ accountId: p.accountId, amount: L.negate(p.amount) })),
+          categoryId: original.categoryId,
+          reverses: entryId
+        })
+      })
 
     const importCsv = (input: { accountId: string; csv: string }) =>
       Effect.gen(function*() {
@@ -193,7 +249,7 @@ export const makePg = (userId: string): Effect.Effect<LedgerService, L.StoreErro
 
     const listEntries = Effect.gen(function*() {
       const rows = yield* sql`
-        select e.id, e.date, e.description, e.category_id, e.reverses,
+        select e.id, e.date, e.description, e.category_id, e.reverses, e.idempotency_key,
                coalesce(r.entry_id is not null, false) as reconciled
         from entries e
         left join reconciled_entries r on r.entry_id = e.id
@@ -535,11 +591,13 @@ export const makePg = (userId: string): Effect.Effect<LedgerService, L.StoreErro
 
     return L.Ledger.of({
       // every method below is wrapped to convert SqlError into StoreError
+      workspace,
       createAccount: createAccount,
       listAccounts: listAccounts,
       createCategory: createCategory,
       listCategories: listCategories,
       post: post,
+      reverse: reverse,
       importCsv: importCsv,
       listEntries: listEntries,
       reconcile: reconcile,

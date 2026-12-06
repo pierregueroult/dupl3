@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Ref } from "effect"
 import { Cobol } from "./Cobol.ts"
 import { Ledger } from "./Ledger.ts"
+import { Workspace } from "./Workspace.ts"
 
 type LedgerService = ReturnType<typeof Ledger.of>
 
@@ -18,7 +19,8 @@ export class LedgerStore extends Context.Service<LedgerStore, {
         Effect.gen(function*() {
           const existing = (yield* Ref.get(cache)).get(userId)
           if (existing !== undefined) return existing
-          const ledger = yield* Ledger.makeMemory.pipe(Effect.provideService(Cobol, cobol))
+          const workspace: Workspace = { id: userId, name: "Personal workspace" }
+          const ledger = yield* Ledger.makeMemory(workspace).pipe(Effect.provideService(Cobol, cobol))
           yield* Ref.update(cache, (map) => new Map(map).set(userId, ledger))
           return ledger
         })

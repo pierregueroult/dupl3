@@ -14,7 +14,8 @@ export const JournalEntry = Schema.Struct({
   description: Schema.String,
   postings: Schema.Array(Posting),
   categoryId: Schema.optional(Schema.String),
-  reverses: Schema.optional(Schema.String)
+  reverses: Schema.optional(Schema.String),
+  idempotencyKey: Schema.optional(Schema.String)
 })
 export type JournalEntry = typeof JournalEntry.Type
 
@@ -23,7 +24,10 @@ export const NewEntry = Schema.Struct({
   description: Schema.String,
   postings: Schema.Array(Posting),
   categoryId: Schema.optional(Schema.String),
-  reverses: Schema.optional(Schema.String)
+  reverses: Schema.optional(Schema.String),
+  // Client-supplied key: submitting the same operation twice with the same
+  // key returns the original entry instead of creating a duplicate.
+  idempotencyKey: Schema.optional(Schema.String)
 })
 export type NewEntry = typeof NewEntry.Type
 

@@ -3,12 +3,17 @@ import { BunServices } from "@effect/platform-bun"
 import { Effect } from "effect"
 import * as Amount from "./Amount.ts"
 import { Ledger } from "./Ledger.ts"
+import { Cobol } from "./Cobol.ts"
 import { advanceMonth } from "./Recurring.ts"
 import type { Account } from "./Account.ts"
 
-const withLedger = <A, E>(effect: Effect.Effect<A, E, Ledger>) =>
+const withLedger = <A, E>(effect: Effect.Effect<A, E, Ledger | Cobol>) =>
   Effect.runPromise(
-    effect.pipe(Effect.provide(Ledger.layerMemory), Effect.provide(BunServices.layer))
+    effect.pipe(
+      Effect.provide(Ledger.layerMemory),
+      Effect.provide(Cobol.layer),
+      Effect.provide(BunServices.layer)
+    )
   )
 
 const setup = Effect.gen(function*() {
@@ -57,7 +62,7 @@ test("an unbalanced entry is rejected with its difference", async () => {
     }))
     expect(error._tag).toBe("UnbalancedEntry")
     if (error._tag === "UnbalancedEntry") {
-      expect(error.difference).toBe("1")
+      expect(error.difference).toBe("1.0000")
     }
     expect((yield* ledger.listEntries)).toEqual([])
   }))
@@ -425,5 +430,66 @@ test("balances are exact for amounts that break floats", async () => {
     const balances = yield* ledger.balances
     const checkingBalance = balances.find((b) => b.accountId === checking.id)!
     expect(Amount.format(checkingBalance.balance)).toBe("0.3")
+  }))
+})
+
+// Milestone 01 acceptance scenario (in-memory): checking 2000 + savings 500
+// opening balances via equity, salary 2500, rent 850, groceries 42.50,
+// transfer 300 checking→savings, then reversal of the groceries entry.
+test("milestone 01 acceptance scenario", async () => {
+  await withLedger(Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const checking = yield* ledger.createAccount({ name: "Checking", type: "Asset", currency: "EUR" })
+    const savings = yield* ledger.createAccount({ name: "Savings", type: "Asset", currency: "EUR" })
+    const equity = yield* ledger.createAccount({ name: "Opening balances", type: "Equity", currency: "EUR" })
+    const salary = yield* ledger.createCategory({ name: "Salary", accountType: "Income", currency: "EUR" })
+    const rent = yield* ledger.createCategory({ name: "Rent", accountType: "Expense", currency: "EUR" })
+    const groceries = yield* ledger.createCategory({ name: "Groceries", accountType: "Expense", currency: "EUR" })
+    const post = (description: string, postings: ReadonlyArray<{ accountId: string; amount: string }>, categoryId?: string, idempotencyKey?: string) =>
+      ledger.post({
+        date: new Date("2026-12-06"),
+        description,
+        postings: postings.map((p) => ({ accountId: p.accountId, amount: Amount.fromString(p.amount) })),
+        categoryId,
+        idempotencyKey
+      })
+    yield* post("Opening checking", [{ accountId: checking.id, amount: "2000" }, { accountId: equity.id, amount: "-2000" }])
+    yield* post("Opening savings", [{ accountId: savings.id, amount: "500" }, { accountId: equity.id, amount: "-500" }])
+    yield* post("Salary", [{ accountId: checking.id, amount: "2500" }, { accountId: salary.accountId, amount: "-2500" }], salary.id, "op-salary")
+    yield* post("Rent", [{ accountId: rent.accountId, amount: "850" }, { accountId: checking.id, amount: "-850" }], rent.id)
+    const groc = yield* post("Groceries", [{ accountId: groceries.accountId, amount: "42.50" }, { accountId: checking.id, amount: "-42.50" }], groceries.id)
+    yield* post("Transfer to savings", [{ accountId: savings.id, amount: "300" }, { accountId: checking.id, amount: "-300" }])
+
+    const balanceOf = (id: string) =>
+      Effect.map(ledger.balances, (bs) => Amount.format(bs.find((b) => b.accountId === id)?.balance ?? Amount.zero))
+    expect(yield* balanceOf(checking.id)).toBe("3307.5")
+    expect(yield* balanceOf(savings.id)).toBe("800")
+    const summary = yield* ledger.summary
+    expect(Amount.format(summary.income)).toBe("2500")
+    expect(Amount.format(summary.expenses)).toBe("892.5")
+    expect(Amount.format(summary.netWorth)).toBe("4107.5")
+
+    // Duplicate submission of the same operation does not duplicate the entry.
+    const again = yield* post("Salary", [{ accountId: checking.id, amount: "2500" }, { accountId: salary.accountId, amount: "-2500" }], salary.id, "op-salary")
+    expect(again.id).toBe((yield* ledger.listEntries).find((e) => e.idempotencyKey === "op-salary")!.id)
+    expect((yield* ledger.listEntries).filter((e) => e.idempotencyKey === "op-salary").length).toBe(1)
+
+    // Reversal: original entry stays intact, a negated entry is posted.
+    const reversal = yield* ledger.reverse(groc.id)
+    expect(reversal.reverses).toBe(groc.id)
+    expect(Amount.format(reversal.postings[0]!.amount)).toBe("-42.5")
+    expect(yield* balanceOf(checking.id)).toBe("3350")
+    expect(yield* balanceOf(savings.id)).toBe("800")
+    const summary2 = yield* ledger.summary
+    expect(Amount.format(summary2.expenses)).toBe("850")
+    expect(Amount.format(summary2.netWorth)).toBe("4150")
+    const all = yield* ledger.listEntries
+    expect(all.some((e) => e.id === groc.id && e.reverses === undefined)).toBe(true)
+    // Every journal entry remains balanced (COBOL-verified).
+    const cobol = yield* Cobol
+    for (const e of all) {
+      const v = yield* cobol.validateEntry({ id: e.id, postings: e.postings.map((p) => ({ accountId: p.accountId, amount: Amount.format(p.amount) })) })
+      expect(v.status).toBe("OK")
+    }
   }))
 })

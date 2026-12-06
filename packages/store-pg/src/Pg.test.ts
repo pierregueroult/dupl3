@@ -13,6 +13,20 @@ const PgTest = Layer.mergeAll(PgLive, BunServices.layer)
 const withPg = <A_, E, R>(effect: Effect.Effect<A_, E, R>) =>
   Effect.runPromise(Effect.provide(effect, PgTest) as Effect.Effect<A_, E>)
 
+// Test cleanup must bypass the immutability triggers (they guard real data).
+const cleanup = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql.unsafe("alter table entries disable trigger entries_immutable")
+  yield* sql.unsafe("alter table postings disable trigger postings_immutable")
+  yield* sql.unsafe("alter table entries disable trigger entries_balanced")
+  yield* sql`delete from users where email like 'pgtest%'`
+  yield* sql`delete from entries where user_id like 'pgtest-%'`
+  yield* sql`delete from accounts where user_id like 'pgtest-%'`
+  yield* sql.unsafe("alter table entries enable trigger entries_immutable")
+  yield* sql.unsafe("alter table postings enable trigger postings_immutable")
+  yield* sql.unsafe("alter table entries enable trigger entries_balanced")
+})
+
 test("migrations create the schema", async () => {
   await withPg(Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
@@ -29,7 +43,7 @@ test("auth PG: register, login, authenticate, logout", async () => {
   await withPg(Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     yield* migrations
-    yield* sql`delete from users where email like 'pgtest%'`
+    yield* cleanup
     const auth = yield* Effect.provide(makeAuthPg, Layer.succeed(SqlClient.SqlClient, sql) as any)
     const { user, token } = yield* auth.register({ email: "pgtest@x.co", password: "password123" })
     expect(user.email).toBe("pgtest@x.co")
@@ -47,8 +61,7 @@ test("ledger PG: account, balanced post, balances via COBOL, persistence across 
     const sql = yield* SqlClient.SqlClient
     yield* migrations
     const userId = "pgtest-user-ledger"
-    yield* sql`delete from entries where user_id = ${userId}`
-    yield* sql`delete from accounts where user_id = ${userId}`
+    yield* cleanup
     const ledger = yield* Effect.provide(
       makePg(userId),
       Layer.mergeAll(Layer.succeed(SqlClient.SqlClient, sql), L.Cobol.layer.pipe(Layer.provide(BunServices.layer)))

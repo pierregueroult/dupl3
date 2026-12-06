@@ -1,4 +1,4 @@
-import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, LedgerStore, Loan, NewAccount, NewBudget, NewCategory, NewEntry, NewLoan, NewRecurringPayment, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, LedgerStore, Loan, NewAccount, NewBudget, NewCategory, NewEntry, NewLoan, NewRecurringPayment, RecurringPayment, Workspace, format as formatAmount } from "@dupl3/ledger"
 import { Auth, Credentials, Unauthorized, User } from "@dupl3/auth"
 import { authLayerPg, migrations, PgLive, storeLayerPg } from "@dupl3/store-pg"
 import { App, AppRoute } from "@dupl3/web"
@@ -209,7 +209,9 @@ const LedgerApi = HttpRouter.addAll([
       UnbalancedEntry: (e) =>
         Effect.succeed(HttpServerResponse.text(`unbalanced entry, difference: ${e.difference}`, { status: 422 })),
       InvalidEntry: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 422 })),
-      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      CobolError: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 }))
     })
   )),
   HttpRouter.route("GET", "/api/entries", Effect.gen(function*() {
@@ -232,6 +234,27 @@ const LedgerApi = HttpRouter.addAll([
   }).pipe(
     Effect.catchTag("UnknownEntry", () => Effect.succeed(HttpServerResponse.empty({ status: 404 })))
   )),
+  // Reverse a posted entry: the original stays intact, a new entry with
+  // negated postings is posted. Idempotent per original entry.
+  HttpRouter.route("POST", "/api/entries/:id/reverse", Effect.gen(function*() {
+    const ledger = yield* ledgerFor
+    const { id } = yield* entryIdParam
+    return yield* entryJson(yield* ledger.reverse(id))
+  }).pipe(
+    Effect.catchTags({
+      UnknownEntry: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      UnbalancedEntry: (e) =>
+        Effect.succeed(HttpServerResponse.text(`unbalanced entry, difference: ${e.difference}`, { status: 422 })),
+      InvalidEntry: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 422 })),
+      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      CobolError: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 }))
+    })
+  )),
+  HttpRouter.route("GET", "/api/workspace", Effect.gen(function*() {
+    const ledger = yield* ledgerFor
+    return yield* HttpServerResponse.schemaJson(Workspace)(ledger.workspace)
+  })),
   HttpRouter.route("GET", "/api/accounts/:id/reconciliation", Effect.gen(function*() {
     const ledger = yield* ledgerFor
     const { id } = yield* entryIdParam
@@ -267,7 +290,8 @@ const LedgerApi = HttpRouter.addAll([
       CsvImportError: (e) =>
         Effect.succeed(HttpServerResponse.text(`line ${e.line}: ${e.reason}`, { status: 422 })),
       UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
-      DuplicateCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 409 }))
+      DuplicateCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 409 })),
+      CobolError: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 }))
     })
   )),
   HttpRouter.route("GET", "/api/summary", Effect.gen(function*() {
@@ -321,7 +345,8 @@ const LedgerApi = HttpRouter.addAll([
       UnbalancedEntry: () => Effect.succeed(HttpServerResponse.text("unbalanced", { status: 500 })),
       InvalidEntry: () => Effect.succeed(HttpServerResponse.text("invalid", { status: 500 })),
       UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
-      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      CobolError: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 }))
     })
   )),
   HttpRouter.route("GET", "/api/forecast", Effect.gen(function*() {
@@ -358,7 +383,8 @@ const LedgerApi = HttpRouter.addAll([
       UnbalancedEntry: () => Effect.succeed(HttpServerResponse.text("unbalanced", { status: 500 })),
       InvalidEntry: () => Effect.succeed(HttpServerResponse.text("invalid", { status: 500 })),
       UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
-      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      CobolError: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 }))
     })
   )),
   HttpRouter.route("GET", "/api/spending", Effect.gen(function*() {

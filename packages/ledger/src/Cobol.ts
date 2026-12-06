@@ -27,11 +27,34 @@ export interface ForecastRow {
   readonly total: Amount
 }
 
+export const ValidationStatus = Schema.Literals([
+  "OK",
+  "UNBALANCED",
+  "INVALID_AMOUNT",
+  "OVERFLOW",
+  "INVALID_INPUT"
+])
 
+// Structured result of validate.cob: the versioned output is parsed and
+// validated with this Schema before the ledger trusts it.
+export const ValidationResult = Schema.Struct({
+  status: ValidationStatus,
+  postings: Schema.Number,
+  difference: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String)
+})
+export type ValidationResult = typeof ValidationResult.Type
+
+export interface EntryInput {
+  readonly id: string
+  readonly postings: ReadonlyArray<{ readonly accountId: string; readonly amount: string }>
+}
 
 // Compiles and runs the GnuCOBOL programs that compute the ledger's financial
-// figures. COBOL owns the deterministic fixed-point arithmetic.
+// figures. COBOL owns the deterministic fixed-point arithmetic: journal entry
+// validation (validate.cob) and balance computation (balances.cob) included.
 export class Cobol extends Context.Service<Cobol, {
+  readonly validateEntry: (entry: EntryInput) => Effect.Effect<ValidationResult, CobolError>
   readonly balancesFromCsv: (
     csv: string,
     flagFilter?: string
@@ -66,11 +89,63 @@ export class Cobol extends Context.Service<Cobol, {
         spawner.string(ChildProcess.make("cobc", ["-x", "-free", "-o", target, path.join(cobolDir, source)])).pipe(
           Effect.mapError((error) => new CobolError({ reason: `cobc ${source} failed: ${error.message}` }))
         )
+      yield* compile("validate.cob", bin("validate"))
       yield* compile("balances.cob", bin("balances"))
       yield* compile("summary.cob", bin("summary"))
       yield* compile("spending.cob", bin("spending"))
       yield* compile("forecast.cob", bin("forecast"))
       yield* compile("amortize.cob", bin("amortize"))
+
+      // Runs a compiled program and returns its stdout lines. Process
+      // failures become CobolError; a subprocess that hangs is interrupted
+      // after the timeout and reported as a CobolError too.
+      const run = (command: ReturnType<typeof ChildProcess.make>) =>
+        spawner.lines(command).pipe(
+          Effect.timeoutOrElse({
+            duration: "10 seconds",
+            orElse: () => Effect.fail(new CobolError({ reason: "COBOL subprocess timed out" }))
+          }),
+          Effect.mapError((error) =>
+            error instanceof CobolError ? error : new CobolError({ reason: `COBOL process failed: ${error.message}` })
+          )
+        )
+
+      // Journal entry validation (validate.cob). Versioned input file:
+      // `V1` / `ENTRY,<id>` / `POST,<accountId>,<amount>`… / `END`.
+      const validateEntry = (entry: EntryInput) =>
+        Effect.gen(function*() {
+          const file = path.join(dir, "entry.txt")
+          const input = [
+            "V1",
+            `ENTRY,${entry.id}`,
+            ...entry.postings.map((p) => `POST,${p.accountId},${p.amount}`),
+            "END"
+          ].join("\n")
+          yield* fs.writeFileString(file, input).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          )
+          const lines = yield* run(ChildProcess.make(bin("validate"), [file]))
+          const record: Record<string, string> = {}
+          for (const line of lines) {
+            const trimmed = line.trim()
+            if (trimmed === "") continue
+            const sp = trimmed.indexOf(" ")
+            if (sp === -1) record[trimmed] = ""
+            else record[trimmed.slice(0, sp)] = trimmed.slice(sp + 1).trim()
+          }
+          if (record["V1"] !== "") return yield* new CobolError({ reason: `validate.cob output missing version line: ${JSON.stringify(lines)}` })
+          const result = yield* Effect.try({
+            try: () =>
+              Schema.decodeUnknownSync(ValidationResult)({
+                status: record["STATUS"],
+                postings: Number(record["POSTINGS"]),
+                ...(record["DIFF"] !== undefined ? { difference: record["DIFF"] } : {}),
+                ...(record["REASON"] !== undefined ? { reason: record["REASON"] } : {})
+              }),
+            catch: (error) => new CobolError({ reason: `invalid validate.cob output: ${String(error)}` })
+          })
+          return result
+        })
 
       // Postings CSV lines: `accountId,amount,flag`. `flagFilter` ("0"/"1")
       // restricts the balances to postings with that flag.
@@ -81,9 +156,7 @@ export class Cobol extends Context.Service<Cobol, {
             Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
           )
           const args = flagFilter === undefined ? [file] : [file, flagFilter]
-          const lines = yield* spawner.lines(ChildProcess.make(bin("balances"), args)).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `balances failed: ${error.message}` }))
-          )
+          const lines = yield* run(ChildProcess.make(bin("balances"), args))
           return lines
             .filter((line) => line.trim() !== "")
             .map((line) => {
@@ -100,9 +173,7 @@ export class Cobol extends Context.Service<Cobol, {
           yield* fs.writeFileString(file, ledgerFile).pipe(
             Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
           )
-          const lines = yield* spawner.lines(ChildProcess.make(bin("summary"), [file])).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `summary failed: ${error.message}` }))
-          )
+          const lines = yield* run(ChildProcess.make(bin("summary"), [file]))
           const values = new Map<string, Amount>()
           for (const line of lines) {
             const [key, value] = line.split(",")
@@ -133,9 +204,7 @@ export class Cobol extends Context.Service<Cobol, {
           yield* fs.writeFileString(file, csv).pipe(
             Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
           )
-          const lines = yield* spawner.lines(ChildProcess.make(bin("spending"), [file, month])).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `spending failed: ${error.message}` }))
-          )
+          const lines = yield* run(ChildProcess.make(bin("spending"), [file, month]))
           return lines
             .filter((line) => line.trim() !== "")
             .map((line) => {
@@ -152,9 +221,7 @@ export class Cobol extends Context.Service<Cobol, {
           yield* fs.writeFileString(file, csv).pipe(
             Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
           )
-          const lines = yield* spawner.lines(ChildProcess.make(bin("forecast"), [file, until])).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `forecast failed: ${error.message}` }))
-          )
+          const lines = yield* run(ChildProcess.make(bin("forecast"), [file, until]))
           return lines
             .filter((line) => line.trim() !== "")
             .map((line) => {
@@ -171,10 +238,8 @@ export class Cobol extends Context.Service<Cobol, {
       // Loan amortization schedule: `month,payment,interest,capital,balance`.
       const amortize = (principal: string, annualRate: string, months: number) =>
         Effect.gen(function*() {
-          const lines = yield* spawner.lines(
+          const lines = yield* run(
             ChildProcess.make(bin("amortize"), [principal, annualRate, String(months)])
-          ).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `amortize failed: ${error.message}` }))
           )
           return lines
             .filter((line) => line.trim() !== "")
@@ -190,7 +255,7 @@ export class Cobol extends Context.Service<Cobol, {
             })
         })
 
-      return Cobol.of({ balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, amortize })
+      return Cobol.of({ validateEntry, balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, amortize })
     })
   )
 }

@@ -1,13 +1,34 @@
 import { BigDecimal, Schema } from "effect"
 
 // Monetary amounts are exact decimal values encoded as strings in JSON.
-// They never go through floating-point arithmetic.
-export const Amount = Schema.BigDecimalFromString
+// They never go through floating-point arithmetic. Scale is capped at 4
+// decimal places and the absolute value at 999,999,999,999.9999, matching the
+// COBOL fixed-point field PIC S9(12)V9(4): anything COBOL cannot represent
+// exactly is rejected here instead of being silently truncated downstream.
+export const MAX_SCALE = 4
+const MAX_UNSCALED = 9999999999999999n // 999999999999.9999 at scale 4
+
+const isValidMoney = (a: BigDecimal.BigDecimal): boolean => {
+  const abs = BigDecimal.abs(a)
+  if (abs.scale > MAX_SCALE) return false
+  return abs.value * 10n ** BigInt(MAX_SCALE - abs.scale) <= MAX_UNSCALED
+}
+
+export const Amount = Schema.BigDecimalFromString.check(
+  Schema.makeFilter((a) => isValidMoney(a), {
+    description: "a valid money amount: at most 4 decimal places, |amount| <= 999999999999.9999"
+  })
+)
 export type Amount = typeof Amount.Type
 
 export const zero: Amount = BigDecimal.fromStringUnsafe("0")
 
+// Unsafe parse for internal values that were already validated (COBOL output,
+// database rows). User input goes through `parse`.
 export const fromString = (s: string): Amount => BigDecimal.fromStringUnsafe(s)
+
+// Validated parse: rejects malformed, over-precise or overflowing amounts.
+export const parse = (s: string): Amount => Schema.decodeSync(Amount)(s)
 
 export const sum = (a: Amount, b: Amount): Amount => BigDecimal.sum(a, b)
 
