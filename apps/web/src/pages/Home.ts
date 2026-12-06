@@ -60,5 +60,4 @@ const HomeDef = Html.component({
     )
 })
 
-// A component provides its own domain Layers.
 export const Home = Component.provide(HomeDef, Ping.layer)

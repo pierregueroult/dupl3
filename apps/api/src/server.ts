@@ -9,13 +9,9 @@ import {
   HttpServerResponse
 } from "effect/http"
 import { HtmlServer } from "effect/ui/html"
-// `layerHttp` has its own entry point so a browser bundle that imports
-// `effect/ui/html` never pulls in the HTTP server modules.
 import { layerHttp } from "effect/ui/html/HtmlServerHttp"
 
 const port = Number(process.env.PORT ?? 3000)
-
-// --- JSON API ---------------------------------------------------------------
 
 const Pong = Schema.Struct({ message: Schema.String })
 const pongJson = HttpServerResponse.schemaJson(Pong)
@@ -23,8 +19,6 @@ const pongJson = HttpServerResponse.schemaJson(Pong)
 const PingApi = HttpRouter.addAll([
   HttpRouter.route("GET", "/api/ping", pongJson({ message: "pong" }))
 ])
-
-// --- Static client bundle (production) --------------------------------------
 
 const distDir = new URL("../../web/dist", import.meta.url).pathname
 
@@ -40,21 +34,14 @@ const nameParam = HttpRouter.schemaPathParams(Schema.Struct({ name: Schema.Strin
 
 const Static = HttpRouter.addAll([
   HttpRouter.route("GET", "/client.js", fileFromDist("client.js")),
-  HttpRouter.route(
-    "GET",
-    "/assets/:name",
-    Effect.gen(function*() {
-      const { name } = yield* nameParam
-      return yield* fileFromDist(`assets/${name}`)
-    })
-  )
+  HttpRouter.route("GET", "/assets/:name", Effect.gen(function*() {
+    const { name } = yield* nameParam
+    return yield* fileFromDist(`assets/${name}`)
+  }))
 ])
 
-// --- Server-rendered pages ---------------------------------------------------
-
-// The server renders the same `App` the browser mounts. The browser resolves
-// the API's relative `/api` URLs against the page; the server has no page, so
-// point the client at the server's own address.
+// The server renders pages without a URL of its own, so its API calls are
+// pointed at its own address.
 const ApiClient = Layer.effect(
   HttpClient.HttpClient,
   Effect.map(
@@ -63,16 +50,9 @@ const ApiClient = Layer.effect(
   )
 ).pipe(Layer.provide(FetchHttpClient.layer))
 
-// Only queries fetch on the server. Commands, other Subscriptions and
-// `onMount` wait for the browser, so data that must be in the first HTML has
-// to come from a component's `queries`.
 const Pages = layerHttp(App, {
   routes: AppRoute,
-  // One deadline for the whole render. Whatever misses it renders its loading
-  // state and the browser fetches it after hydration.
   budget: "300 millis",
-  // Embed the state with `serializeState`, never `JSON.stringify`, and treat
-  // it as public: it holds every settled query.
   document: (page) =>
     `<!doctype html>
 <html ${page.htmlAttributes}>
@@ -83,13 +63,10 @@ const Pages = layerHttp(App, {
     <script type="module" src="/client.js"></script>
   </body>
 </html>`
-}).pipe(
-  // Services provided here are built once and shared by every request.
-  Layer.provide(ApiClient)
-)
+}).pipe(Layer.provide(ApiClient))
 
-// `layerHttp` adds a `GET *` route, and the router prefers the API's and the
-// static files' more specific paths.
+// `layerHttp` adds a catch-all `GET *`; the API and static routes are more
+// specific, so they win.
 const Main = HttpRouter.serve(Layer.mergeAll(PingApi, Static, Pages)).pipe(
   Layer.provide(BunHttpServer.layer({ hostname: "0.0.0.0", port }))
 )

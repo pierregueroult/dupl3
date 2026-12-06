@@ -11,10 +11,11 @@ Pattern: Components are Elm-style (`model` / `message` / `update` / `view`); I/O
 
 ## Commands
 
+- `bun install` — install workspace deps
 - `bun run dev:api` — API + SSR on http://localhost:3000
 - `bun run dev:web` — Vite dev on http://localhost:5173 (proxies `/api` → :3000)
 - `bun run build:web` — build the client bundle to `apps/web/dist`
-- `bun run typecheck` / `bun run test`
+- `bun run typecheck`
 
 ## Vendored Repositories
 
@@ -41,10 +42,3 @@ Fast variant (shallow fetch, same result — one squashed commit), also availabl
 git fetch --depth 1 https://github.com/Effect-TS/effect.git main
 git subtree pull --prefix=repos/effect FETCH_HEAD --squash
 ```
-
-## Commands
-
-- `bun install` — install workspace deps
-- `bun run typecheck` — typecheck all packages
-- `bun test` — run tests
-- `bun run --filter @dupl3/core dev` — run a package

@@ -8,8 +8,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute }
 })
 
-// The root holds the route. The first one arrives through props and every
-// later change arrives as a message, which puts navigation in the message log.
 export const App = Html.component({
   name: "App",
   props: Schema.Struct({ route: AppRoute }),
@@ -21,11 +19,7 @@ export const App = Html.component({
     ChangedRoute: ($, { route }) => $.evolve({ route })
   },
   subscriptions: ({ model }) => [
-    Router.subscription(
-      AppRoute,
-      model.route,
-      (route) => AppMessage.ChangedRoute({ route })
-    )
+    Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route }))
   ],
   head: () => [
     Head.titleTemplate((title) => `${title} · Dupl3`),
@@ -33,12 +27,8 @@ export const App = Html.component({
   ],
   view: (h, { route }) =>
     h.div(
-      h.header(
-        h.a.attr("href", AppRoute.Index.href()).children("Dupl3")
-      ),
+      h.header(h.a.attr("href", AppRoute.Index.href()).children("Dupl3")),
       h.main(
-        // `match` is exhaustive. Key each page by its path, so a new path
-        // mounts a fresh page instead of reusing the old state.
         AppRoute.match(route, {
           Index: (r) => Home(h, { key: AppRoute.printPath(r) }),
           NotFound: () => h.section(h.h1("Page not found"))

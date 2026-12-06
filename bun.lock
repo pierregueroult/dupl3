@@ -29,18 +29,9 @@
         "vite": "^8.4.0",
       },
     },
-    "packages/core": {
-      "name": "@dupl3/core",
-      "version": "0.0.0",
-      "dependencies": {
-        "effect": "latest",
-      },
-    },
   },
   "packages": {
     "@dupl3/api": ["@dupl3/api@workspace:apps/api"],
-
-    "@dupl3/core": ["@dupl3/core@workspace:packages/core"],
 
     "@dupl3/web": ["@dupl3/web@workspace:apps/web"],
 
