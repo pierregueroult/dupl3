@@ -24,7 +24,8 @@ export interface Summary {
 // figures. COBOL owns the deterministic fixed-point arithmetic.
 export class Cobol extends Context.Service<Cobol, {
   readonly balancesFromCsv: (
-    csv: string
+    csv: string,
+    flagFilter?: string
   ) => Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
   readonly summary: (ledgerFile: string) => Effect.Effect<Summary, CobolError>
   readonly spendingFromCsv: (
@@ -51,13 +52,16 @@ export class Cobol extends Context.Service<Cobol, {
       yield* compile("summary.cob", bin("summary"))
       yield* compile("spending.cob", bin("spending"))
 
-      const balancesFromCsv = (csv: string) =>
+      // Postings CSV lines: `accountId,amount,flag`. `flagFilter` ("0"/"1")
+      // restricts the balances to postings with that flag.
+      const balancesFromCsv = (csv: string, flagFilter?: string) =>
         Effect.gen(function*() {
           const file = path.join(dir, "postings.csv")
           yield* fs.writeFileString(file, csv).pipe(
             Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
           )
-          const lines = yield* spawner.lines(ChildProcess.make(bin("balances"), [file])).pipe(
+          const args = flagFilter === undefined ? [file] : [file, flagFilter]
+          const lines = yield* spawner.lines(ChildProcess.make(bin("balances"), args)).pipe(
             Effect.mapError((error) => new CobolError({ reason: `balances failed: ${error.message}` }))
           )
           return lines

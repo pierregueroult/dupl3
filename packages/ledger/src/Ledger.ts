@@ -4,7 +4,7 @@ import { Account, NewAccount, UnknownAccount } from "./Account.ts"
 import { Budget, BudgetStatus, InvalidBudget, NewBudget } from "./Budget.ts"
 import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
 import { CsvImportError, parseImportRows } from "./Csv.ts"
-import { InvalidEntry, JournalEntry, NewEntry, UnbalancedEntry } from "./Entry.ts"
+import { EntryStatus, InvalidEntry, JournalEntry, NewEntry, UnknownEntry, UnbalancedEntry } from "./Entry.ts"
 import { Cobol, CobolError, Summary } from "./Cobol.ts"
 
 export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory
@@ -24,6 +24,13 @@ export interface LedgerSummary extends Summary {
   readonly byCategory: ReadonlyArray<CategoryTotal>
 }
 
+export interface ReconciliationStatus {
+  readonly accountId: string
+  readonly reconciledBalance: Amount.Amount
+  readonly pendingBalance: Amount.Amount
+  readonly pendingCount: number
+}
+
 // The double-entry journal. Posted entries are immutable: a correction is a
 // new entry with `reverses` pointing at the original.
 export class Ledger extends Context.Service<Ledger, {
@@ -36,7 +43,12 @@ export class Ledger extends Context.Service<Ledger, {
     accountId: string
     csv: string
   }) => Effect.Effect<ImportResult, PostError | CsvImportError | DuplicateCategory>
-  readonly listEntries: Effect.Effect<ReadonlyArray<JournalEntry>>
+  readonly listEntries: Effect.Effect<ReadonlyArray<EntryStatus>>
+  readonly reconcile: (entryId: string) => Effect.Effect<void, UnknownEntry>
+  readonly unreconcile: (entryId: string) => Effect.Effect<void, UnknownEntry>
+  readonly reconciliation: (
+    accountId: string
+  ) => Effect.Effect<ReconciliationStatus, CobolError>
   readonly setBudget: (input: NewBudget) => Effect.Effect<Budget, UnknownCategory | InvalidBudget>
   readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
   readonly budgetStatus: (
@@ -56,6 +68,7 @@ export class Ledger extends Context.Service<Ledger, {
       const accounts = yield* Ref.make<ReadonlyArray<Account>>([])
       const categories = yield* Ref.make<ReadonlyArray<Category>>([])
       const entries = yield* Ref.make<ReadonlyArray<JournalEntry>>([])
+      const reconciled = yield* Ref.make<ReadonlyArray<string>>([])
       const budgets = yield* Ref.make<ReadonlyArray<Budget>>([])
       const cobol = yield* Cobol
 
@@ -85,7 +98,58 @@ export class Ledger extends Context.Service<Ledger, {
         })
 
       const listCategories = Ref.get(categories)
-      const listEntries = Ref.get(entries)
+
+      const reconcile = (entryId: string): Effect.Effect<void, UnknownEntry> =>
+        Effect.gen(function*() {
+          const all = yield* Ref.get(entries)
+          if (!all.some((e) => e.id === entryId)) {
+            return yield* new UnknownEntry({ entryId })
+          }
+          yield* Ref.update(reconciled, (list) => list.includes(entryId) ? list : [...list, entryId])
+        })
+
+      const unreconcile = (entryId: string): Effect.Effect<void, UnknownEntry> =>
+        Effect.gen(function*() {
+          const all = yield* Ref.get(entries)
+          if (!all.some((e) => e.id === entryId)) {
+            return yield* new UnknownEntry({ entryId })
+          }
+          yield* Ref.update(reconciled, (list) => list.filter((id) => id !== entryId))
+        })
+
+      const listEntries: Effect.Effect<ReadonlyArray<EntryStatus>> = Effect.gen(function*() {
+        const all = yield* Ref.get(entries)
+        const rec = new Set(yield* Ref.get(reconciled))
+        return all.map((e) => ({ ...e, reconciled: rec.has(e.id) }))
+      })
+
+      // Postings CSV with reconciliation flag: `accountId,amount,0|1`.
+      const postingsCsv = Effect.gen(function*() {
+        const all = yield* Ref.get(entries)
+        const rec = new Set(yield* Ref.get(reconciled))
+        return all
+          .flatMap((entry) =>
+            entry.postings.map(
+              (p) => `${p.accountId},${Amount.format(p.amount)},${rec.has(entry.id) ? "1" : "0"}`
+            )
+          )
+          .join("\n")
+      })
+
+      const reconciliation = (accountId: string): Effect.Effect<ReconciliationStatus, CobolError> =>
+        Effect.gen(function*() {
+          const csv = yield* postingsCsv
+          const rec = yield* cobol.balancesFromCsv(csv, "1")
+          const pend = yield* cobol.balancesFromCsv(csv, "0")
+          const recBal = rec.find((b) => b.accountId === accountId)?.balance ?? Amount.zero
+          const pendBal = pend.find((b) => b.accountId === accountId)?.balance ?? Amount.zero
+          const all = yield* Ref.get(entries)
+          const recSet = new Set(yield* Ref.get(reconciled))
+          const pendingCount = all.filter(
+            (e) => !recSet.has(e.id) && e.postings.some((p) => p.accountId === accountId)
+          ).length
+          return { accountId, reconciledBalance: recBal, pendingBalance: pendBal, pendingCount }
+        })
 
       const postEntry = (entry: JournalEntry): Effect.Effect<JournalEntry, PostError> =>
         Effect.gen(function*() {
@@ -174,11 +238,7 @@ export class Ledger extends Context.Service<Ledger, {
         })
 
       const balances = Effect.gen(function*() {
-        const all = yield* Ref.get(entries)
-        const csv = all
-          .flatMap((entry) => entry.postings)
-          .map((posting) => `${posting.accountId},${Amount.format(posting.amount)}`)
-          .join("\n")
+        const csv = yield* postingsCsv
         return yield* cobol.balancesFromCsv(csv)
       })
 
@@ -250,7 +310,7 @@ export class Ledger extends Context.Service<Ledger, {
         const totals = yield* cobol.summary(ledgerFile)
         const byAccount = new Map(
           (yield* cobol.balancesFromCsv(
-            postings.map((p) => `${p.accountId},${Amount.format(p.amount)}`).join("\n")
+            postings.map((p) => `${p.accountId},${Amount.format(p.amount)},1`).join("\n")
           )).map((b) => [b.accountId, b.balance])
         )
         const cats = yield* Ref.get(categories)
@@ -262,7 +322,7 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, setBudget, listBudgets, budgetStatus, balances, summary })
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, setBudget, listBudgets, budgetStatus, balances, summary })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }

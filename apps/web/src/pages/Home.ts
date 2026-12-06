@@ -1,4 +1,4 @@
-import { Account, Amount, BudgetStatus, JournalEntry, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, BudgetStatus, EntryStatus, format as formatAmount } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
@@ -38,7 +38,7 @@ class LoadOverview extends Query.Service<LoadOverview>()("app/Overview", {
 
 class LoadEntries extends Query.Service<LoadEntries>()("app/Entries", {
   args: {},
-  success: Schema.Array(JournalEntry),
+  success: Schema.Array(EntryStatus),
   staleTime: "5 seconds"
 }) {
   static readonly layer = this.toLayer(
@@ -49,7 +49,7 @@ class LoadEntries extends Query.Service<LoadEntries>()("app/Entries", {
       )
       return () =>
         client.get("/entries").pipe(
-          Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(JournalEntry))),
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(EntryStatus))),
           Effect.orDie
         )
     })
@@ -202,7 +202,7 @@ const HomeDef = Html.component({
           h.ul.attr("aria-label", "Entries").children(
             value.map((entry) =>
               h.li.key(entry.id).children(
-                `${entry.date.toISOString().slice(0, 10)} — ${entry.description} — ${entry.postings.map((p) => formatAmount(p.amount)).join(" / ")}`
+                `${entry.reconciled ? "✓ " : ""}${entry.date.toISOString().slice(0, 10)} — ${entry.description} — ${entry.postings.map((p) => formatAmount(p.amount)).join(" / ")}`
               )
             )
           )

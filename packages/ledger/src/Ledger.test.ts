@@ -129,7 +129,7 @@ test("posted entries are immutable", async () => {
     })
     const entries = yield* ledger.listEntries
     expect(entries.length).toBe(2)
-    expect(entries[0]).toEqual(first)
+    expect(entries[0]).toEqual({ ...first, reconciled: false })
   }))
 })
 
@@ -251,6 +251,40 @@ test("budgetStatus counts only the given month (COBOL), remaining = amount - spe
     expect(Amount.format(status[0]!.remaining)).toBe("47.9")
     const nov = yield* ledger.budgetStatus("2026-11")
     expect(Amount.format(nov[0]!.spent)).toBe("99")
+  }))
+})
+
+test("reconcile marks entries; unknown entry rejected", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const err = yield* Effect.flip(ledger.reconcile("nope"))
+    expect(err._tag).toBe("UnknownEntry")
+    const result = yield* ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount\n2026-12-01,Salary,2500\n2026-12-02,Groceries,-42.10\n2026-12-03,Coffee,-3.50"
+    })
+    const first = result.entries[0]!
+    yield* ledger.reconcile(first.id)
+    const entries = yield* ledger.listEntries
+    expect(entries.find((e) => e.id === first.id)!.reconciled).toBe(true)
+    expect(entries.filter((e) => e.reconciled).length).toBe(1)
+    yield* ledger.unreconcile(first.id)
+    expect((yield* ledger.listEntries).find((e) => e.id === first.id)!.reconciled).toBe(false)
+  }))
+})
+
+test("reconciliation splits balances into reconciled and pending (COBOL)", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const result = yield* ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount\n2026-12-01,Salary,2500\n2026-12-02,Groceries,-42.10\n2026-12-03,Coffee,-3.50"
+    })
+    yield* ledger.reconcile(result.entries[0]!.id)
+    const status = yield* ledger.reconciliation(checking.id)
+    expect(Amount.format(status.reconciledBalance)).toBe("2500")
+    expect(Amount.format(status.pendingBalance)).toBe("-45.6")
+    expect(status.pendingCount).toBe(2)
   }))
 })
 

@@ -1,8 +1,10 @@
 IDENTIFICATION DIVISION.
 PROGRAM-ID. BALANCES.
-*> Reads a CSV of postings (accountId,amount per line) from the file given
-*> as first argument, and prints one "accountId,balance" line per account,
-*> sorted by accountId. Deterministic fixed-point decimal arithmetic.
+*> Reads a CSV of postings (accountId,amount,flag per line) from the file
+*> given as first argument, and prints one "accountId,balance" line per
+*> account, sorted by accountId. If a second argument is given ("0" or "1"),
+*> only postings whose flag equals it are counted. Deterministic fixed-point
+*> decimal arithmetic.
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
@@ -17,6 +19,8 @@ WORKING-STORAGE SECTION.
 01  WS-EOF                      PIC X VALUE "N".
 01  WS-ACCT                     PIC X(64).
 01  WS-AMT-STR                  PIC X(64).
+01  WS-FLAG                     PIC X.
+01  WS-FILTER                   PIC X.
 01  WS-AMT                      PIC S9(12)V9(4).
 01  WS-COUNT                    PIC 9(4) COMP-5 VALUE 0.
 01  WS-I                        PIC 9(4) COMP-5.
@@ -28,7 +32,8 @@ WORKING-STORAGE SECTION.
         03  T-ACCT-ID           PIC X(64).
         03  T-BAL               PIC S9(15)V9(4) VALUE 0.
 PROCEDURE DIVISION.
-    ACCEPT WS-FILE-NAME FROM COMMAND-LINE
+    ACCEPT WS-FILE-NAME FROM ARGUMENT-VALUE
+    ACCEPT WS-FILTER FROM ARGUMENT-VALUE
     OPEN INPUT POSTINGS-FILE
     PERFORM UNTIL WS-EOF = "Y"
         READ POSTINGS-FILE
@@ -45,7 +50,10 @@ PROCEDURE DIVISION.
     STOP RUN.
 
 ADD-POSTING.
-    UNSTRING POSTING-REC DELIMITED BY "," INTO WS-ACCT WS-AMT-STR
+    UNSTRING POSTING-REC DELIMITED BY "," INTO WS-ACCT WS-AMT-STR WS-FLAG
+    IF FUNCTION TRIM(WS-FILTER) NOT = SPACE AND WS-FLAG NOT = WS-FILTER
+        EXIT PARAGRAPH
+    END-IF
     MOVE FUNCTION NUMVAL(WS-AMT-STR) TO WS-AMT
     MOVE 0 TO WS-I
     PERFORM UNTIL WS-I >= WS-COUNT

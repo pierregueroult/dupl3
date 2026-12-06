@@ -38,3 +38,15 @@ export class InvalidEntry extends Schema.TaggedError<InvalidEntry>()("InvalidEnt
   entryId: Schema.String,
   reason: Schema.String
 }) {}
+
+export class UnknownEntry extends Schema.TaggedError<UnknownEntry>()("UnknownEntry", {
+  entryId: Schema.String
+}) {}
+
+// A journal entry plus its reconciliation state. Reconciliation is a
+// matching state, not a mutation of the immutable entry.
+export const EntryStatus = Schema.Struct({
+  ...JournalEntry.fields,
+  reconciled: Schema.Boolean
+})
+export type EntryStatus = typeof EntryStatus.Type

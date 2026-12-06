@@ -1,4 +1,4 @@
-import { Account, Amount, Budget, BudgetStatus, Category, JournalEntry, Ledger, NewAccount, NewBudget, NewCategory, NewEntry, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, Ledger, NewAccount, NewBudget, NewCategory, NewEntry, format as formatAmount } from "@dupl3/ledger"
 import { App, AppRoute } from "@dupl3/web"
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
@@ -25,7 +25,15 @@ const PingApi = HttpRouter.addAll([
 const accountJson = HttpServerResponse.schemaJson(Account)
 const accountsJson = HttpServerResponse.schemaJson(Schema.Array(Account))
 const entryJson = HttpServerResponse.schemaJson(JournalEntry)
-const entriesJson = HttpServerResponse.schemaJson(Schema.Array(JournalEntry))
+const entriesJson = HttpServerResponse.schemaJson(Schema.Array(EntryStatus))
+const ReconciliationSchema = Schema.Struct({
+  accountId: Schema.String,
+  reconciledBalance: Amount,
+  pendingBalance: Amount,
+  pendingCount: Schema.Number
+})
+const reconciliationJson = HttpServerResponse.schemaJson(ReconciliationSchema)
+const entryIdParam = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
 const newAccountBody = HttpServerRequest.schemaBodyJson(NewAccount)
 const newEntryBody = HttpServerRequest.schemaBodyJson(NewEntry)
 const Balance = Schema.Struct({ accountId: Schema.String, balance: Amount })
@@ -107,6 +115,30 @@ const LedgerApi = HttpRouter.addAll([
     const ledger = yield* Ledger
     return yield* entriesJson(yield* ledger.listEntries)
   })),
+  HttpRouter.route("POST", "/api/entries/:id/reconcile", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const { id } = yield* entryIdParam
+    yield* ledger.reconcile(id)
+    return HttpServerResponse.empty({ status: 204 })
+  }).pipe(
+    Effect.catchTag("UnknownEntry", () => Effect.succeed(HttpServerResponse.empty({ status: 404 })))
+  )),
+  HttpRouter.route("DELETE", "/api/entries/:id/reconcile", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const { id } = yield* entryIdParam
+    yield* ledger.unreconcile(id)
+    return HttpServerResponse.empty({ status: 204 })
+  }).pipe(
+    Effect.catchTag("UnknownEntry", () => Effect.succeed(HttpServerResponse.empty({ status: 404 })))
+  )),
+  HttpRouter.route("GET", "/api/accounts/:id/reconciliation", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const { id } = yield* entryIdParam
+    return yield* reconciliationJson(yield* ledger.reconciliation(id))
+  }).pipe(
+    Effect.catchTag("CobolError", (e) =>
+      Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
+  )),
   HttpRouter.route("GET", "/api/balances", Effect.gen(function*() {
     const ledger = yield* Ledger
     return yield* balancesJson(yield* ledger.balances)
