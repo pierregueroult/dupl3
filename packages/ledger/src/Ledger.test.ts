@@ -3,6 +3,7 @@ import { BunServices } from "@effect/platform-bun"
 import { Effect } from "effect"
 import * as Amount from "./Amount.ts"
 import { Ledger } from "./Ledger.ts"
+import { advanceMonth } from "./Recurring.ts"
 import type { Account } from "./Account.ts"
 
 const withLedger = <A, E>(effect: Effect.Effect<A, E, Ledger>) =>
@@ -352,6 +353,43 @@ test("forecast projects recurring payments per month, cumulated from current bal
     expect(Amount.format(checkingForecast.projections[0]!.delta)).toBe("-800")
     expect(Amount.format(checkingForecast.projections[1]!.delta)).toBe("1700")
     expect(Amount.format(checkingForecast.projections[2]!.balance)).toBe("2557.9")
+  }))
+})
+
+test("loan: drawing posts a balanced entry and COBOL computes the schedule", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const err = yield* Effect.flip(ledger.createLoan({ name: "x", principal: Amount.fromString("-100"), annualRate: Amount.fromString("0.06"), months: 12, accountId: checking.id }))
+    expect(err._tag).toBe("InvalidLoan")
+    const loan = yield* ledger.createLoan({ name: "Car", principal: Amount.fromString("10000"), annualRate: Amount.fromString("0.06"), months: 12, accountId: checking.id })
+    expect(loan.schedule.length).toBe(12)
+    expect(Amount.format(loan.schedule[11]!.balance)).toBe("0")
+    const totalCapital = Amount.sumAll(loan.schedule.map((l) => l.capital))
+    expect(Amount.format(totalCapital)).toBe("10000")
+    const balances = yield* ledger.balances
+    const byId = new Map(balances.map((b) => [b.accountId, Amount.format(b.balance)]))
+    expect(byId.get(checking.id)).toBe("10000")
+    expect(byId.get(loan.liabilityAccountId)).toBe("-10000")
+  }))
+})
+
+test("loan: processLoans posts due installments, reduces the debt, is idempotent", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const loan = yield* ledger.createLoan({ name: "Car", principal: Amount.fromString("10000"), annualRate: Amount.fromString("0.06"), months: 12, accountId: checking.id })
+    const now = advanceMonth(loan.startDate, 3) // 3 installments due
+    const result = yield* ledger.processLoans(now)
+    expect(result.processed).toBe(3)
+    expect((yield* ledger.listLoans)[0]!.paidMonths).toBe(3)
+    const again = yield* ledger.processLoans(now)
+    expect(again.processed).toBe(0)
+    const balances = yield* ledger.balances
+    const byId = new Map(balances.map((b) => [b.accountId, Amount.format(b.balance)]))
+    // dette = -10000 + 3 * 833.33 (capital remboursé)
+    expect(byId.get(loan.liabilityAccountId)).toBe("-7500.01")
+    // checking = +10000 - 3 paiements (capital + intérêt)
+    const paid = Amount.sumAll(result.entries.flatMap((e) => e.postings.filter((p) => p.accountId === checking.id).map((p) => p.amount)))
+    expect(byId.get(checking.id)).toBe(Amount.format(Amount.sum(Amount.fromString("10000"), paid)))
   }))
 })
 

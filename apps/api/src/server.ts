@@ -1,4 +1,4 @@
-import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, Ledger, NewAccount, NewBudget, NewCategory, NewEntry, NewRecurringPayment, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, Ledger, Loan, NewAccount, NewBudget, NewCategory, NewEntry, NewLoan, NewRecurringPayment, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
 import { App, AppRoute } from "@dupl3/web"
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
@@ -54,6 +54,9 @@ const forecastJson = HttpServerResponse.schemaJson(ForecastSchema)
 const untilParam = HttpRouter.schemaParams(Schema.Struct({
   until: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)))
 }))
+const loanJson = HttpServerResponse.schemaJson(Loan)
+const loansJson = HttpServerResponse.schemaJson(Schema.Array(Loan))
+const newLoanBody = HttpServerRequest.schemaBodyJson(NewLoan)
 const entryIdParam = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
 const newAccountBody = HttpServerRequest.schemaBodyJson(NewAccount)
 const newEntryBody = HttpServerRequest.schemaBodyJson(NewEntry)
@@ -255,6 +258,32 @@ const LedgerApi = HttpRouter.addAll([
     Effect.catchTag("CobolError", (e) =>
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
+  HttpRouter.route("POST", "/api/loans", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* loanJson(yield* ledger.createLoan(yield* newLoanBody))
+  }).pipe(
+    Effect.catchTags({
+      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      InvalidLoan: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 422 })),
+      DuplicateCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 409 })),
+      CobolError: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 }))
+    })
+  )),
+  HttpRouter.route("GET", "/api/loans", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* loansJson(yield* ledger.listLoans)
+  })),
+  HttpRouter.route("POST", "/api/loans/process", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* recurringResultJson(yield* ledger.processLoans())
+  }).pipe(
+    Effect.catchTags({
+      UnbalancedEntry: () => Effect.succeed(HttpServerResponse.text("unbalanced", { status: 500 })),
+      InvalidEntry: () => Effect.succeed(HttpServerResponse.text("invalid", { status: 500 })),
+      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+    })
+  )),
   HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
     const ledger = yield* Ledger
     const csv = entriesCsv(yield* ledger.listEntries)
@@ -310,15 +339,18 @@ const Pages = layerHttp(App, {
 </html>`
 }).pipe(Layer.provide(ApiClient))
 
-// Post due recurring payments once at startup.
+// Post due recurring payments and loan installments once at startup.
 const ProcessRecurring = Layer.effectDiscard(
   Effect.gen(function*() {
     const ledger = yield* Ledger
     const result = yield* ledger.processRecurring().pipe(
       Effect.orElseSucceed(() => ({ processed: 0, entries: [] as const }))
     )
-    if (result.processed > 0) {
-      yield* Effect.log(`posted ${result.processed} recurring payment(s) at startup`)
+    const loans = yield* ledger.processLoans().pipe(
+      Effect.orElseSucceed(() => ({ processed: 0, entries: [] as const }))
+    )
+    if (result.processed > 0 || loans.processed > 0) {
+      yield* Effect.log(`startup: posted ${result.processed} recurring, ${loans.processed} loan installment(s)`)
     }
   })
 )

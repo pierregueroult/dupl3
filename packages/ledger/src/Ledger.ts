@@ -6,6 +6,7 @@ import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Cat
 import { CsvImportError, parseImportRows } from "./Csv.ts"
 import { EntryStatus, InvalidEntry, JournalEntry, NewEntry, UnknownEntry, UnbalancedEntry } from "./Entry.ts"
 import { InvalidRecurring, NewRecurringPayment, RecurringPayment, advanceMonth, nextOccurrence } from "./Recurring.ts"
+import { InvalidLoan, Loan, NewLoan } from "./Loan.ts"
 import { Cobol, CobolError, Summary } from "./Cobol.ts"
 
 export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory
@@ -74,6 +75,11 @@ export class Ledger extends Context.Service<Ledger, {
   readonly listRecurring: Effect.Effect<ReadonlyArray<RecurringPayment>>
   readonly processRecurring: (now?: Date) => Effect.Effect<RecurringResult, PostError>
   readonly forecast: (until: Date) => Effect.Effect<ReadonlyArray<AccountForecast>, CobolError>
+  readonly createLoan: (
+    input: NewLoan
+  ) => Effect.Effect<Loan, UnknownAccount | InvalidLoan | PostError | CobolError | DuplicateCategory>
+  readonly listLoans: Effect.Effect<ReadonlyArray<Loan>>
+  readonly processLoans: (now?: Date) => Effect.Effect<RecurringResult, PostError>
   readonly setBudget: (input: NewBudget) => Effect.Effect<Budget, UnknownCategory | InvalidBudget>
   readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
   readonly budgetStatus: (
@@ -96,6 +102,7 @@ export class Ledger extends Context.Service<Ledger, {
       const reconciled = yield* Ref.make<ReadonlyArray<string>>([])
       const budgets = yield* Ref.make<ReadonlyArray<Budget>>([])
       const recurring = yield* Ref.make<ReadonlyArray<RecurringPayment>>([])
+      const loans = yield* Ref.make<ReadonlyArray<Loan>>([])
       const cobol = yield* Cobol
 
       const createAccount = (input: NewAccount): Effect.Effect<Account> =>
@@ -225,17 +232,6 @@ export class Ledger extends Context.Service<Ledger, {
           if (!knownAccounts.has(input.accountId)) {
             return yield* new UnknownAccount({ accountId: input.accountId })
           }
-          const findOrCreateCategory = (name: string, amount: Amount.Amount): Effect.Effect<Category, DuplicateCategory> =>
-            Effect.gen(function*() {
-              const all = yield* Ref.get(categories)
-              const found = all.find((c) => c.name.toLowerCase() === name.toLowerCase())
-              if (found !== undefined) return found
-              return yield* createCategory({
-                name,
-                accountType: isNegative(amount) ? "Expense" : "Income",
-                currency: "EUR"
-              })
-            })
           const imported: JournalEntry[] = []
           for (const row of rows) {
             const line = row.line
@@ -247,7 +243,11 @@ export class Ledger extends Context.Service<Ledger, {
               try: () => Amount.fromString(row.amount),
               catch: () => new CsvImportError({ line, reason: `invalid amount "${row.amount}"` })
             })
-            const category = yield* findOrCreateCategory(row.category ?? "Uncategorized", amount)
+            const category = yield* findOrCreateCategory(
+              row.category ?? "Uncategorized",
+              isNegative(amount) ? "Expense" : "Income",
+              "EUR"
+            )
             const entry = yield* postEntry({
               id: crypto.randomUUID(),
               date,
@@ -368,6 +368,102 @@ export class Ledger extends Context.Service<Ledger, {
           })
         })
 
+      const findOrCreateCategory = (
+        name: string,
+        accountType: "Expense" | "Income",
+        currency: string
+      ): Effect.Effect<Category, DuplicateCategory> =>
+        Effect.gen(function*() {
+          const all = yield* Ref.get(categories)
+          const found = all.find((c) => c.name.toLowerCase() === name.toLowerCase())
+          if (found !== undefined) return found
+          return yield* createCategory({ name, accountType, currency })
+        })
+
+      // A loan: creates its Liability account, posts the drawing entry
+      // (+principal on the asset account, -principal on the liability), and
+      // computes the amortization schedule with COBOL.
+      const createLoan = (
+        input: NewLoan
+      ): Effect.Effect<Loan, UnknownAccount | InvalidLoan | PostError | CobolError | DuplicateCategory> =>
+        Effect.gen(function*() {
+          const knownAccounts = new Set((yield* Ref.get(accounts)).map((a) => a.id))
+          if (!knownAccounts.has(input.accountId)) {
+            return yield* new UnknownAccount({ accountId: input.accountId })
+          }
+          if (Amount.isZero(input.principal) || Amount.format(input.principal).startsWith("-")) {
+            return yield* new InvalidLoan({ reason: "principal must be positive" })
+          }
+          const assetAccount = (yield* Ref.get(accounts)).find((a) => a.id === input.accountId)!
+          const liabilityAccount = yield* createAccount({
+            name: `Loan: ${input.name}`,
+            type: "Liability",
+            currency: assetAccount.currency
+          })
+          const interestCategory = yield* findOrCreateCategory("Loan interest", "Expense", assetAccount.currency)
+          const schedule = yield* cobol.amortize(
+            Amount.format(input.principal),
+            Amount.format(input.annualRate),
+            input.months
+          )
+          const loan: Loan = {
+            id: crypto.randomUUID(),
+            name: input.name,
+            assetAccountId: input.accountId,
+            liabilityAccountId: liabilityAccount.id,
+            interestAccountId: interestCategory.accountId,
+            principal: input.principal,
+            annualRate: input.annualRate,
+            months: input.months,
+            startDate: new Date(),
+            schedule: schedule.map((l) => ({ ...l })),
+            paidMonths: 0
+          }
+          yield* postEntry({
+            id: crypto.randomUUID(),
+            date: loan.startDate,
+            description: `Loan drawn: ${input.name}`,
+            postings: [
+              { accountId: input.accountId, amount: input.principal },
+              { accountId: liabilityAccount.id, amount: Amount.negate(input.principal) }
+            ]
+          })
+          yield* Ref.update(loans, (list) => [...list, loan])
+          return loan
+        })
+
+      const listLoans = Ref.get(loans)
+
+      // Posts one balanced entry per due loan installment (like recurring
+      // payments), then advances paidMonths, so re-running never double-posts.
+      const processLoans = (now: Date = new Date()): Effect.Effect<RecurringResult, PostError> =>
+        Effect.gen(function*() {
+          const all = yield* Ref.get(loans)
+          const created: JournalEntry[] = []
+          for (const initial of all) {
+            let loan = initial
+            while (loan.paidMonths < loan.months) {
+              const due = advanceMonth(loan.startDate, loan.paidMonths + 1)
+              if (due.getTime() > now.getTime()) break
+              const line = loan.schedule[loan.paidMonths]!
+              const entry = yield* postEntry({
+                id: crypto.randomUUID(),
+                date: due,
+                description: `Loan repayment: ${loan.name} (month ${line.month})`,
+                postings: [
+                  { accountId: loan.liabilityAccountId, amount: line.capital },
+                  { accountId: loan.interestAccountId, amount: line.interest },
+                  { accountId: loan.assetAccountId, amount: Amount.negate(Amount.sum(line.capital, line.interest)) }
+                ]
+              })
+              created.push(entry)
+              loan = { ...loan, paidMonths: loan.paidMonths + 1 }
+              yield* Ref.update(loans, (list) => list.map((x) => (x.id === loan.id ? loan : x)))
+            }
+          }
+          return { processed: created.length, entries: created }
+        })
+
       // One budget per category: setting a budget for an existing category
       // replaces its amount.
       const setBudget = (input: NewBudget): Effect.Effect<Budget, UnknownCategory | InvalidBudget> =>
@@ -448,7 +544,7 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, setBudget, listBudgets, budgetStatus, balances, summary })
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, createLoan, listLoans, processLoans, setBudget, listBudgets, budgetStatus, balances, summary })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }

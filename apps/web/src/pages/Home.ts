@@ -1,4 +1,4 @@
-import { Account, Amount, BudgetStatus, EntryStatus, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, BudgetStatus, EntryStatus, Loan, RecurringPayment, format as formatAmount, zero as zeroAmount } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
@@ -163,6 +163,26 @@ class LoadForecast extends Query.Service<LoadForecast>()("app/Forecast", {
   )
 }
 
+class LoadLoans extends Query.Service<LoadLoans>()("app/Loans", {
+  args: {},
+  success: Schema.Array(Loan),
+  staleTime: "30 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+        HttpClient.filterStatusOk
+      )
+      return () =>
+        client.get("/loans").pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(Loan))),
+          Effect.orDie
+        )
+    })
+  )
+}
+
 const HomeMessage = UiSchema.TaggedEnum({
   ReceivedOverview: { overview: Overview }
 })
@@ -199,6 +219,10 @@ const HomeDef = Html.component({
     forecast: {
       query: LoadForecast,
       args: () => ({ until: new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString().slice(0, 10) })
+    },
+    loans: {
+      query: LoadLoans,
+      args: () => ({})
     }
   }
 }).make({
@@ -283,6 +307,22 @@ const HomeDef = Html.component({
             )
           )
       }),
+      h.h2("Loans"),
+      AsyncResult.match(h.queries.loans, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load loans."),
+        onSuccess: ({ value }) =>
+          value.length === 0
+            ? h.p("No loans yet.")
+            : h.ul.attr("aria-label", "Loans").children(
+                value.map((loan) => {
+                  const remaining = loan.schedule[loan.paidMonths]?.balance ?? zeroAmount
+                  return h.li.key(loan.id).children(
+                    `${loan.name}: ${formatAmount(remaining)} left (${loan.paidMonths}/${loan.months} paid) of ${formatAmount(loan.principal)} @ ${formatAmount(loan.annualRate)}`
+                  )
+                })
+              )
+      }),
       h.h2("Journal"),
       AsyncResult.match(h.queries.entries, {
         onInitial: () => h.p("Loading…"),
@@ -299,4 +339,4 @@ const HomeDef = Html.component({
     )
 })
 
-export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer, LoadRecurring.layer, LoadForecast.layer])
+export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer, LoadRecurring.layer, LoadForecast.layer, LoadLoans.layer])

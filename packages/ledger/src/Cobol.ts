@@ -1,6 +1,7 @@
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Amount, fromString } from "./Amount.ts"
+import type { AmortLine } from "./Loan.ts"
 
 export class CobolError extends Schema.TaggedError<CobolError>()("CobolError", {
   reason: Schema.String
@@ -26,6 +27,8 @@ export interface ForecastRow {
   readonly total: Amount
 }
 
+
+
 // Compiles and runs the GnuCOBOL programs that compute the ledger's financial
 // figures. COBOL owns the deterministic fixed-point arithmetic.
 export class Cobol extends Context.Service<Cobol, {
@@ -42,6 +45,11 @@ export class Cobol extends Context.Service<Cobol, {
     csv: string,
     until: string
   ) => Effect.Effect<ReadonlyArray<ForecastRow>, CobolError>
+  readonly amortize: (
+    principal: string,
+    annualRate: string,
+    months: number
+  ) => Effect.Effect<ReadonlyArray<AmortLine>, CobolError>
 }>()("dupl3/Cobol") {
   static readonly layer = Layer.effect(
     Cobol,
@@ -62,6 +70,7 @@ export class Cobol extends Context.Service<Cobol, {
       yield* compile("summary.cob", bin("summary"))
       yield* compile("spending.cob", bin("spending"))
       yield* compile("forecast.cob", bin("forecast"))
+      yield* compile("amortize.cob", bin("amortize"))
 
       // Postings CSV lines: `accountId,amount,flag`. `flagFilter` ("0"/"1")
       // restricts the balances to postings with that flag.
@@ -159,7 +168,29 @@ export class Cobol extends Context.Service<Cobol, {
             })
         })
 
-      return Cobol.of({ balancesFromCsv, summary, spendingFromCsv, forecastFromCsv })
+      // Loan amortization schedule: `month,payment,interest,capital,balance`.
+      const amortize = (principal: string, annualRate: string, months: number) =>
+        Effect.gen(function*() {
+          const lines = yield* spawner.lines(
+            ChildProcess.make(bin("amortize"), [principal, annualRate, String(months)])
+          ).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `amortize failed: ${error.message}` }))
+          )
+          return lines
+            .filter((line) => line.trim() !== "")
+            .map((line) => {
+              const [month, payment, interest, capital, balance] = line.split(",")
+              return {
+                month: Number(month!.trim()),
+                payment: fromString(payment!.trim()),
+                interest: fromString(interest!.trim()),
+                capital: fromString(capital!.trim()),
+                balance: fromString(balance!.trim())
+              }
+            })
+        })
+
+      return Cobol.of({ balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, amortize })
     })
   )
 }
