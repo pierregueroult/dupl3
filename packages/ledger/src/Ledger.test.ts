@@ -393,6 +393,23 @@ test("loan: processLoans posts due installments, reduces the debt, is idempotent
   }))
 })
 
+test("spendingByCategory returns non-zero category totals for the month (COBOL)", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    yield* ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount,category\n2026-12-02,Groceries,-42.10,Food\n2026-12-15,More food,-10,Food\n2026-12-03,Coffee,-3.50\n2026-11-30,Old,-99,Food"
+    })
+    const dec = yield* ledger.spendingByCategory("2026-12")
+    const food = dec.find((c) => c.name === "Food")!
+    const uncat = dec.find((c) => c.name === "Uncategorized")!
+    expect(Amount.format(food.total)).toBe("52.1")
+    expect(Amount.format(uncat.total)).toBe("3.5")
+    const nov = yield* ledger.spendingByCategory("2026-11")
+    expect(Amount.format(nov.find((c) => c.name === "Food")!.total)).toBe("99")
+  }))
+})
+
 test("balances are exact for amounts that break floats", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking, expense } = yield* setup

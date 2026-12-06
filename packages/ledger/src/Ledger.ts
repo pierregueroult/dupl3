@@ -85,6 +85,9 @@ export class Ledger extends Context.Service<Ledger, {
   readonly budgetStatus: (
     month: string
   ) => Effect.Effect<ReadonlyArray<BudgetStatus>, CobolError>
+  readonly spendingByCategory: (
+    month: string
+  ) => Effect.Effect<ReadonlyArray<CategoryTotal>, CobolError>
   readonly balances: Effect.Effect<
     ReadonlyArray<{ readonly accountId: string; readonly balance: Amount.Amount }>,
     CobolError
@@ -519,6 +522,31 @@ export class Ledger extends Context.Service<Ledger, {
           })
         })
 
+      // Spending per category for one month (COBOL), expenses only.
+      const spendingByCategory = (month: string): Effect.Effect<ReadonlyArray<CategoryTotal>, CobolError> =>
+        Effect.gen(function*() {
+          const all = yield* Ref.get(entries)
+          const csv = all
+            .flatMap((entry) =>
+              entry.postings.map(
+                (p) => `P,${p.accountId},${Amount.format(p.amount)},${entry.date.toISOString().slice(0, 10)}`
+              )
+            )
+            .join("\n")
+          const spentByAccount = new Map(
+            (yield* cobol.spendingFromCsv(csv, month)).map((s) => [s.accountId, s.balance])
+          )
+          const cats = yield* Ref.get(categories)
+          return cats
+            .map((c) => ({
+              categoryId: c.id,
+              name: c.name,
+              total: spentByAccount.get(c.accountId) ?? Amount.zero
+            }))
+            .filter((c) => !Amount.isZero(c.total))
+            .sort((a, b) => Amount.format(b.total).localeCompare(Amount.format(a.total)))
+        })
+
       // The financial overview: totals by account type and net worth are
       // computed by COBOL; per-category totals come from the balances.
       const summary = Effect.gen(function*() {
@@ -544,7 +572,7 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, createLoan, listLoans, processLoans, setBudget, listBudgets, budgetStatus, balances, summary })
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, createLoan, listLoans, processLoans, setBudget, listBudgets, budgetStatus, spendingByCategory, balances, summary })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }

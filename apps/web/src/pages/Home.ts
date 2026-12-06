@@ -1,5 +1,5 @@
 import { Account, Amount, BudgetStatus, EntryStatus, Loan, RecurringPayment, format as formatAmount, zero as zeroAmount } from "@dupl3/ledger"
-import { Effect, Schema } from "effect"
+import { BigDecimal, Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
 import { Component, Query, UiSchema } from "effect/ui"
@@ -183,9 +183,41 @@ class LoadLoans extends Query.Service<LoadLoans>()("app/Loans", {
   )
 }
 
+const SpendingSchema = Schema.Array(Schema.Struct({
+  categoryId: Schema.String,
+  name: Schema.String,
+  total: Amount
+}))
+
+class LoadSpending extends Query.Service<LoadSpending>()("app/Spending", {
+  args: { month: Schema.String },
+  success: SpendingSchema,
+  staleTime: "5 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+        HttpClient.filterStatusOk
+      )
+      return ({ month }) =>
+        client.get("/spending", { urlParams: { month } }).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(SpendingSchema)),
+          Effect.orDie
+        )
+    })
+  )
+}
+
 const HomeMessage = UiSchema.TaggedEnum({
   ReceivedOverview: { overview: Overview }
 })
+
+interface BarItem {
+  readonly key: string
+  readonly label: string
+  readonly value: string
+}
 
 const HomeDef = Html.component({
   name: "Home",
@@ -223,6 +255,10 @@ const HomeDef = Html.component({
     loans: {
       query: LoadLoans,
       args: () => ({})
+    },
+    spending: {
+      query: LoadSpending,
+      args: () => ({ month: currentMonth() })
     }
   }
 }).make({
@@ -230,8 +266,27 @@ const HomeDef = Html.component({
   update: {
     ReceivedOverview: ($) => $.model
   },
-  view: (h) =>
-    h.div(
+  view: (h) => {
+    // A pure-CSS bar chart: one bar per item, height proportional to its share
+    // of the max. Percentages are display-only; amounts stay exact BigDecimals.
+    const barChart = (items: ReadonlyArray<BarItem>) => {
+      const max = Math.max(...items.map((i) => Number(i.value)), 1)
+      return h.div
+        .style({ display: "flex", alignItems: "flex-end", gap: "6px", height: "120px", padding: "8px 0" })
+        .children(
+          items.map((item) =>
+            h.div
+              .style({
+                width: "28px",
+                height: `${Math.max((Number(item.value) / max) * 100, 2)}%`,
+                background: "#4f46e5",
+                borderRadius: "2px"
+              })
+              .attr("title", `${item.label}: ${item.value}`)
+          )
+        )
+    }
+    return h.div(
       h.h1("Dupl3"),
       AsyncResult.match(h.queries.summary, {
         onInitial: () => h.p("Loading…"),
@@ -262,6 +317,32 @@ const HomeDef = Html.component({
           )
         }
       }),
+      h.h2("Insights"),
+      h.h3(`Spending by category — ${currentMonth()}`),
+      AsyncResult.match(h.queries.spending, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load spending."),
+        onSuccess: ({ value }) =>
+          value.length === 0
+            ? h.p("No spending this month.")
+            : barChart(value.map((c) => ({ key: c.categoryId, label: c.name, value: formatAmount(c.total) })))
+      }),
+      h.h3("Projected balance by month"),
+      AsyncResult.match(h.queries.forecast, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load forecast."),
+        onSuccess: ({ value }) => {
+          const byMonth = new Map<string, string>()
+          for (const f of value) {
+            for (const p of f.projections) {
+              const prev = byMonth.get(p.month)
+              byMonth.set(p.month, prev === undefined ? formatAmount(p.balance) : sumAmounts(prev, formatAmount(p.balance)))
+            }
+          }
+          const items = [...byMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+          return items.length === 0 ? h.p("No projections.") : barChart(items.map(([month, balance]) => ({ key: month, label: month, value: balance })))
+        }
+      }),
       h.h2("Budgets"),
       AsyncResult.match(h.queries.budgets, {
         onInitial: () => h.p("Loading…"),
@@ -270,11 +351,30 @@ const HomeDef = Html.component({
           value.length === 0
             ? h.p("No budgets yet.")
             : h.ul.attr("aria-label", "Budgets").children(
-                value.map((b) =>
-                  h.li.key(b.budgetId).children(
-                    `${b.name}: ${formatAmount(b.spent)} / ${formatAmount(b.amount)} (left: ${formatAmount(b.remaining)})`
+                value.map((b) => {
+                  const pct = Math.min((Number(formatAmount(b.spent)) / Math.max(Number(formatAmount(b.amount)), 1)) * 100, 100)
+                  return h.li.key(b.budgetId).children(
+                    `${b.name}: ${formatAmount(b.spent)} / ${formatAmount(b.amount)} (left: ${formatAmount(b.remaining)}) `,
+                    h.span
+                      .style({
+                        display: "inline-block",
+                        width: "120px",
+                        height: "8px",
+                        background: "#e5e7eb",
+                        borderRadius: "4px",
+                        verticalAlign: "middle"
+                      })
+                      .children(
+                        h.span.style({
+                          display: "block",
+                          width: `${pct}%`,
+                          height: "100%",
+                          background: "#4f46e5",
+                          borderRadius: "4px"
+                        })
+                      )
                   )
-                )
+                })
               )
       }),
       h.h2("Recurring"),
@@ -337,6 +437,11 @@ const HomeDef = Html.component({
           )
       })
     )
+  }
 })
 
-export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer, LoadRecurring.layer, LoadForecast.layer, LoadLoans.layer])
+export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer, LoadRecurring.layer, LoadForecast.layer, LoadLoans.layer, LoadSpending.layer])
+
+// Display-only addition of formatted amounts (the ledger itself never floats).
+const sumAmounts = (a: string, b: string): string =>
+  BigDecimal.format(BigDecimal.sum(BigDecimal.fromStringUnsafe(a), BigDecimal.fromStringUnsafe(b)))

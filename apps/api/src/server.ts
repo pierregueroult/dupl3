@@ -57,6 +57,12 @@ const untilParam = HttpRouter.schemaParams(Schema.Struct({
 const loanJson = HttpServerResponse.schemaJson(Loan)
 const loansJson = HttpServerResponse.schemaJson(Schema.Array(Loan))
 const newLoanBody = HttpServerRequest.schemaBodyJson(NewLoan)
+const SpendingSchema = Schema.Array(Schema.Struct({
+  categoryId: Schema.String,
+  name: Schema.String,
+  total: Amount
+}))
+const spendingJson = HttpServerResponse.schemaJson(SpendingSchema)
 const entryIdParam = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
 const newAccountBody = HttpServerRequest.schemaBodyJson(NewAccount)
 const newEntryBody = HttpServerRequest.schemaBodyJson(NewEntry)
@@ -283,6 +289,15 @@ const LedgerApi = HttpRouter.addAll([
       UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
       UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
     })
+  )),
+  HttpRouter.route("GET", "/api/spending", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const { month } = yield* monthParam
+    const m = month ?? new Date().toISOString().slice(0, 7)
+    return yield* spendingJson(yield* ledger.spendingByCategory(m))
+  }).pipe(
+    Effect.catchTag("CobolError", (e) =>
+      Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
     const ledger = yield* Ledger
