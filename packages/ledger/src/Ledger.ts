@@ -11,6 +11,11 @@ import { Cobol, CobolError, Summary } from "./Cobol.ts"
 
 export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory
 
+// A persistence-layer failure (e.g. SQL), surfaced by store implementations.
+export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
+  reason: Schema.String
+}) {}
+
 export interface ImportResult {
   readonly imported: number
   readonly entries: ReadonlyArray<JournalEntry>
@@ -248,7 +253,7 @@ export class Ledger extends Context.Service<Ledger, {
             })
             const category = yield* findOrCreateCategory(
               row.category ?? "Uncategorized",
-              isNegative(amount) ? "Expense" : "Income",
+              Amount.isNegative(amount) ? "Expense" : "Income",
               "EUR"
             )
             const entry = yield* postEntry({
@@ -580,4 +585,3 @@ export class Ledger extends Context.Service<Ledger, {
   )
 }
 
-const isNegative = (a: Amount.Amount): boolean => Amount.format(a).startsWith("-")

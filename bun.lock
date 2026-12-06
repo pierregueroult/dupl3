@@ -16,6 +16,7 @@
       "dependencies": {
         "@dupl3/auth": "workspace:*",
         "@dupl3/ledger": "workspace:*",
+        "@dupl3/store-pg": "workspace:*",
         "@dupl3/web": "workspace:*",
         "@effect/platform-bun": "latest",
         "effect": "^4.2.0",
@@ -49,6 +50,19 @@
         "@effect/platform-bun": "latest",
       },
     },
+    "packages/store-pg": {
+      "name": "@dupl3/store-pg",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dupl3/auth": "workspace:*",
+        "@dupl3/ledger": "workspace:*",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "^4.2.0",
+      },
+      "devDependencies": {
+        "@effect/platform-bun": "latest",
+      },
+    },
   },
   "packages": {
     "@dupl3/api": ["@dupl3/api@workspace:apps/api"],
@@ -57,6 +71,8 @@
 
     "@dupl3/ledger": ["@dupl3/ledger@workspace:packages/ledger"],
 
+    "@dupl3/store-pg": ["@dupl3/store-pg@workspace:packages/store-pg"],
+
     "@dupl3/web": ["@dupl3/web@workspace:apps/web"],
 
     "@effect/language-service": ["@effect/language-service@0.87.5", "", { "bin": { "effect-language-service": "cli.js" } }, "sha512-np/zJgk71/PyHxtoqyUKLYcpQhoRBI+L6+1Z0ILk35JSQ/lvXzwlwOwddYZLDkeC4bdF2ukKekqKlla/F88R5w=="],
@@ -64,6 +80,8 @@
     "@effect/platform-bun": ["@effect/platform-bun@4.2.0", "", { "dependencies": { "@effect/platform-node-shared": "4.2.0" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-cfkZD1TAMFbLqujyMjTrMKiawBS3I6Yaf8piaGXdZvGSyMXYjnGoQaqxi0RB8BG53MWnGnEgprWgQUm/8Rzd9w=="],
 
     "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.0", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg=="],
+
+    "@effect/sql-pg": ["@effect/sql-pg@4.2.0", "", { "peerDependencies": { "effect": "^4.2.0" } }, "sha512-NDVY4mmoD3xU2QYH7lfafWYPRkAKwsIJWjEY1bEl0FybMqrjDBs+/P2jxbSpH9yoPu7Luq8/E9b+4sAefelTzQ=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.160.0", "", {}, "sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA=="],
 

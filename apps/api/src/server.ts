@@ -1,7 +1,8 @@
 import { Account, Amount, Budget, BudgetStatus, Category, EntryStatus, JournalEntry, LedgerStore, Loan, NewAccount, NewBudget, NewCategory, NewEntry, NewLoan, NewRecurringPayment, RecurringPayment, format as formatAmount } from "@dupl3/ledger"
 import { Auth, Credentials, Unauthorized, User } from "@dupl3/auth"
+import { authLayerPg, migrations, PgLive, storeLayerPg } from "@dupl3/store-pg"
 import { App, AppRoute } from "@dupl3/web"
-import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
+import { BunHttpServer, BunRuntime, BunServices } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
 import {
   FetchHttpClient,
@@ -445,13 +446,24 @@ const ProcessRecurring = Layer.effectDiscard(
 )
 
 // `layerHttp` adds a catch-all `GET *`; the API and static routes are more
-// specific, so they win. The ledger is one shared in-memory store for the
-// whole server; PostgreSQL will replace it behind the same interface.
+// specific, so they win. With DUPL3_PG=1 the store is PostgreSQL (migrations
+// run at startup); otherwise each user gets an in-memory ledger.
+const usePg = process.env.DUPL3_PG === "1"
+
+const Persistence = (usePg
+  ? Layer.unwrap(Effect.gen(function*() {
+      yield* migrations
+      yield* Effect.log("PostgreSQL schema is up to date")
+      return Layer.mergeAll(authLayerPg, storeLayerPg)
+    })).pipe(Layer.provide(PgLive))
+  : Layer.mergeAll(Auth.layerMemory, LedgerStore.layer)) as Layer.Layer<Auth | LedgerStore, any, never>
+
 const Main = HttpRouter.serve(
   Layer.mergeAll(AuthMiddleware, PingApi, AuthApi, LedgerApi, Static, Pages)
 ).pipe(
-  Layer.provide(Layer.provideMerge(ProcessRecurring, Layer.mergeAll(Auth.layerMemory, LedgerStore.layer))),
-  Layer.provide(BunHttpServer.layer({ hostname: "0.0.0.0", port }))
+  Layer.provide(Layer.provideMerge(ProcessRecurring, Persistence)),
+  Layer.provide(BunHttpServer.layer({ hostname: "0.0.0.0", port })),
+  Layer.provide(BunServices.layer)
 )
 
 Layer.launch(Main).pipe(BunRuntime.runMain)

@@ -1,0 +1,22 @@
+{
+  "name": "@dupl3/store-pg",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@dupl3/auth": "workspace:*",
+    "@dupl3/ledger": "workspace:*",
+    "@effect/sql-pg": "4.2.0",
+    "effect": "^4.2.0"
+  },
+  "devDependencies": {
+    "@effect/platform-bun": "latest"
+  }
+}

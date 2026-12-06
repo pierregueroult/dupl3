@@ -20,3 +20,5 @@ export const isZero = (a: Amount): boolean => BigDecimal.isZero(a)
 export const equals = (a: Amount, b: Amount): boolean => BigDecimal.equals(a, b)
 
 export const format = (a: Amount): string => BigDecimal.format(a)
+
+export const isNegative = (a: Amount): boolean => BigDecimal.format(a).startsWith("-")
