@@ -41,6 +41,20 @@ const importResultJson = HttpServerResponse.schemaJson(Schema.Struct({
   imported: Schema.Number,
   entries: Schema.Array(JournalEntry)
 }))
+const SummarySchema = Schema.Struct({
+  assets: Amount,
+  liabilities: Amount,
+  equity: Amount,
+  income: Amount,
+  expenses: Amount,
+  netWorth: Amount,
+  byCategory: Schema.Array(Schema.Struct({
+    categoryId: Schema.String,
+    name: Schema.String,
+    total: Amount
+  }))
+})
+const summaryJson = HttpServerResponse.schemaJson(SummarySchema)
 
 const csvCell = (value: string) =>
   /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
@@ -115,6 +129,13 @@ const LedgerApi = HttpRouter.addAll([
       UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
       DuplicateCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 409 }))
     })
+  )),
+  HttpRouter.route("GET", "/api/summary", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* summaryJson(yield* ledger.summary)
+  }).pipe(
+    Effect.catchTag("CobolError", (e) =>
+      Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
     const ledger = yield* Ledger

@@ -11,12 +11,22 @@ export interface AccountBalance {
   readonly balance: Amount
 }
 
-// Compiles and runs the GnuCOBOL program that computes account balances.
-// COBOL owns the deterministic fixed-point arithmetic of the ledger totals.
+export interface Summary {
+  readonly assets: Amount
+  readonly liabilities: Amount
+  readonly equity: Amount
+  readonly income: Amount
+  readonly expenses: Amount
+  readonly netWorth: Amount
+}
+
+// Compiles and runs the GnuCOBOL programs that compute the ledger's financial
+// figures. COBOL owns the deterministic fixed-point arithmetic.
 export class Cobol extends Context.Service<Cobol, {
   readonly balancesFromCsv: (
     csv: string
   ) => Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
+  readonly summary: (ledgerFile: string) => Effect.Effect<Summary, CobolError>
 }>()("dupl3/Cobol") {
   static readonly layer = Layer.effect(
     Cobol,
@@ -25,13 +35,16 @@ export class Cobol extends Context.Service<Cobol, {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
 
-      const src = new URL("../cobol/balances.cob", import.meta.url).pathname
+      const cobolDir = new URL("../cobol", import.meta.url).pathname
       const dir = yield* fs.makeTempDirectory()
-      const bin = path.join(dir, "balances")
+      const bin = (name: string) => path.join(dir, name)
 
-      yield* spawner.string(ChildProcess.make("cobc", ["-x", "-free", "-o", bin, src])).pipe(
-        Effect.mapError((error) => new CobolError({ reason: `cobc failed: ${error.message}` }))
-      )
+      const compile = (source: string, target: string) =>
+        spawner.string(ChildProcess.make("cobc", ["-x", "-free", "-o", target, path.join(cobolDir, source)])).pipe(
+          Effect.mapError((error) => new CobolError({ reason: `cobc ${source} failed: ${error.message}` }))
+        )
+      yield* compile("balances.cob", bin("balances"))
+      yield* compile("summary.cob", bin("summary"))
 
       const balancesFromCsv = (csv: string) =>
         Effect.gen(function*() {
@@ -39,7 +52,7 @@ export class Cobol extends Context.Service<Cobol, {
           yield* fs.writeFileString(file, csv).pipe(
             Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
           )
-          const lines = yield* spawner.lines(ChildProcess.make(bin, [file])).pipe(
+          const lines = yield* spawner.lines(ChildProcess.make(bin("balances"), [file])).pipe(
             Effect.mapError((error) => new CobolError({ reason: `balances failed: ${error.message}` }))
           )
           return lines
@@ -50,7 +63,40 @@ export class Cobol extends Context.Service<Cobol, {
             })
         })
 
-      return Cobol.of({ balancesFromCsv })
+      // The combined ledger file: `A,accountId,type` lines then
+      // `P,accountId,amount` lines.
+      const summary = (ledgerFile: string) =>
+        Effect.gen(function*() {
+          const file = path.join(dir, "ledger.csv")
+          yield* fs.writeFileString(file, ledgerFile).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          )
+          const lines = yield* spawner.lines(ChildProcess.make(bin("summary"), [file])).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `summary failed: ${error.message}` }))
+          )
+          const values = new Map<string, Amount>()
+          for (const line of lines) {
+            const [key, value] = line.split(",")
+            if (key !== undefined && value !== undefined && value.trim() !== "") {
+              values.set(key.trim(), fromString(value.trim()))
+            }
+          }
+          const get = (key: string) => {
+            const v = values.get(key)
+            if (v === undefined) throw new CobolError({ reason: `summary missing key "${key}"` })
+            return v
+          }
+          return {
+            assets: get("assets"),
+            liabilities: get("liabilities"),
+            equity: get("equity"),
+            income: get("income"),
+            expenses: get("expenses"),
+            netWorth: get("netWorth")
+          }
+        })
+
+      return Cobol.of({ balancesFromCsv, summary })
     })
   )
 }

@@ -4,13 +4,23 @@ import { Account, NewAccount, UnknownAccount } from "./Account.ts"
 import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
 import { CsvImportError, parseImportRows } from "./Csv.ts"
 import { InvalidEntry, JournalEntry, NewEntry, UnbalancedEntry } from "./Entry.ts"
-import { Cobol, CobolError } from "./Cobol.ts"
+import { Cobol, CobolError, Summary } from "./Cobol.ts"
 
 export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory
 
 export interface ImportResult {
   readonly imported: number
   readonly entries: ReadonlyArray<JournalEntry>
+}
+
+export interface CategoryTotal {
+  readonly categoryId: string
+  readonly name: string
+  readonly total: Amount.Amount
+}
+
+export interface LedgerSummary extends Summary {
+  readonly byCategory: ReadonlyArray<CategoryTotal>
 }
 
 // The double-entry journal. Posted entries are immutable: a correction is a
@@ -30,6 +40,7 @@ export class Ledger extends Context.Service<Ledger, {
     ReadonlyArray<{ readonly accountId: string; readonly balance: Amount.Amount }>,
     CobolError
   >
+  readonly summary: Effect.Effect<LedgerSummary, CobolError>
 }>()("dupl3/Ledger") {
   // In-memory implementation. PostgreSQL becomes the authoritative store
   // behind this same service interface.
@@ -164,7 +175,32 @@ export class Ledger extends Context.Service<Ledger, {
         return yield* cobol.balancesFromCsv(csv)
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, balances })
+      // The financial overview: totals by account type and net worth are
+      // computed by COBOL; per-category totals come from the balances.
+      const summary = Effect.gen(function*() {
+        const accts = yield* Ref.get(accounts)
+        const all = yield* Ref.get(entries)
+        const postings = all.flatMap((entry) => entry.postings)
+        const ledgerFile = [
+          ...accts.map((a) => `A,${a.id},${a.type}`),
+          ...postings.map((p) => `P,${p.accountId},${Amount.format(p.amount)}`)
+        ].join("\n")
+        const totals = yield* cobol.summary(ledgerFile)
+        const byAccount = new Map(
+          (yield* cobol.balancesFromCsv(
+            postings.map((p) => `${p.accountId},${Amount.format(p.amount)}`).join("\n")
+          )).map((b) => [b.accountId, b.balance])
+        )
+        const cats = yield* Ref.get(categories)
+        const byCategory = cats.map((c) => ({
+          categoryId: c.id,
+          name: c.name,
+          total: byAccount.get(c.accountId) ?? Amount.zero
+        }))
+        return { ...totals, byCategory }
+      })
+
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, balances, summary })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }

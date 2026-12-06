@@ -56,6 +56,40 @@ class LoadEntries extends Query.Service<LoadEntries>()("app/Entries", {
   )
 }
 
+const SummarySchema = Schema.Struct({
+  assets: Amount,
+  liabilities: Amount,
+  equity: Amount,
+  income: Amount,
+  expenses: Amount,
+  netWorth: Amount,
+  byCategory: Schema.Array(Schema.Struct({
+    categoryId: Schema.String,
+    name: Schema.String,
+    total: Amount
+  }))
+})
+
+class LoadSummary extends Query.Service<LoadSummary>()("app/Summary", {
+  args: {},
+  success: SummarySchema,
+  staleTime: "5 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+        HttpClient.filterStatusOk
+      )
+      return () =>
+        client.get("/summary").pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(SummarySchema)),
+          Effect.orDie
+        )
+    })
+  )
+}
+
 const HomeMessage = UiSchema.TaggedEnum({
   ReceivedOverview: { overview: Overview }
 })
@@ -76,6 +110,10 @@ const HomeDef = Html.component({
     entries: {
       query: LoadEntries,
       args: () => ({})
+    },
+    summary: {
+      query: LoadSummary,
+      args: () => ({})
     }
   }
 }).make({
@@ -86,6 +124,21 @@ const HomeDef = Html.component({
   view: (h) =>
     h.div(
       h.h1("Dupl3"),
+      AsyncResult.match(h.queries.summary, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load summary."),
+        onSuccess: ({ value }) =>
+          h.section(
+            h.h2("Overview"),
+            h.p(`Net worth: ${formatAmount(value.netWorth)}`),
+            h.p(`Income: ${formatAmount(value.income)} · Expenses: ${formatAmount(value.expenses)}`),
+            h.ul.attr("aria-label", "Expenses by category").children(
+              value.byCategory
+                .filter((c) => c.name !== "Uncategorized" || true)
+                .map((c) => h.li.key(c.categoryId).children(`${c.name}: ${formatAmount(c.total)}`))
+            )
+          )
+      }),
       AsyncResult.match(h.queries.overview, {
         onInitial: () => h.p("Loading…"),
         onFailure: () => h.p.attr("role", "alert").children("API unreachable."),
@@ -116,4 +169,4 @@ const HomeDef = Html.component({
     )
 })
 
-export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer])
+export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer])

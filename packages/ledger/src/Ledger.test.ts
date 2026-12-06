@@ -200,6 +200,24 @@ test("importCsv reports the line of a bad amount", async () => {
   }))
 })
 
+test("summary computes assets, income, expenses and net worth via COBOL", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    yield* ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount,category\n2026-12-01,Salary,2500,Salary\n2026-12-02,Groceries,-42.10,Food"
+    })
+    const s = yield* ledger.summary
+    expect(Amount.format(s.assets)).toBe("2457.9")
+    expect(Amount.format(s.liabilities)).toBe("0")
+    expect(Amount.format(s.income)).toBe("2500")
+    expect(Amount.format(s.expenses)).toBe("42.1")
+    expect(Amount.format(s.netWorth)).toBe("2457.9")
+    const food = s.byCategory.find((c) => c.name === "Food")!
+    expect(Amount.format(food.total)).toBe("42.1")
+  }))
+})
+
 test("balances are exact for amounts that break floats", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking, expense } = yield* setup
