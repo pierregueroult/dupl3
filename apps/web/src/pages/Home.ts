@@ -1,4 +1,4 @@
-import { Account, Amount, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, JournalEntry, format as formatAmount } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
@@ -36,6 +36,26 @@ class LoadOverview extends Query.Service<LoadOverview>()("app/Overview", {
   )
 }
 
+class LoadEntries extends Query.Service<LoadEntries>()("app/Entries", {
+  args: {},
+  success: Schema.Array(JournalEntry),
+  staleTime: "5 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+        HttpClient.filterStatusOk
+      )
+      return () =>
+        client.get("/entries").pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(JournalEntry))),
+          Effect.orDie
+        )
+    })
+  )
+}
+
 const HomeMessage = UiSchema.TaggedEnum({
   ReceivedOverview: { overview: Overview }
 })
@@ -52,6 +72,10 @@ const HomeDef = Html.component({
         AsyncResult.isSuccess(result) && !result.waiting
           ? HomeMessage.ReceivedOverview({ overview: result.value })
           : undefined
+    },
+    entries: {
+      query: LoadEntries,
+      args: () => ({})
     }
   }
 }).make({
@@ -75,8 +99,21 @@ const HomeDef = Html.component({
             )
           )
         }
+      }),
+      h.h2("Journal"),
+      AsyncResult.match(h.queries.entries, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load entries."),
+        onSuccess: ({ value }) =>
+          h.ul.attr("aria-label", "Entries").children(
+            value.map((entry) =>
+              h.li.key(entry.id).children(
+                `${entry.date.toISOString().slice(0, 10)} — ${entry.description} — ${entry.postings.map((p) => formatAmount(p.amount)).join(" / ")}`
+              )
+            )
+          )
       })
     )
 })
 
-export const Home = Component.provide(HomeDef, LoadOverview.layer)
+export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer])

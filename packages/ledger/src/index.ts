@@ -1,5 +1,7 @@
 export * from "./Amount.ts"
 export * from "./Account.ts"
+export * from "./Category.ts"
+export * from "./Csv.ts"
 export * from "./Entry.ts"
 export * from "./Cobol.ts"
 export * from "./Ledger.ts"

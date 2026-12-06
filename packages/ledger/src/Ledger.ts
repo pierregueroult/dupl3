@@ -1,17 +1,30 @@
-import { Context, Effect, Layer, Ref } from "effect"
+import { Context, Effect, Layer, Ref, Schema } from "effect"
 import * as Amount from "./Amount.ts"
 import { Account, NewAccount, UnknownAccount } from "./Account.ts"
+import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
+import { CsvImportError, parseImportRows } from "./Csv.ts"
 import { InvalidEntry, JournalEntry, NewEntry, UnbalancedEntry } from "./Entry.ts"
 import { Cobol, CobolError } from "./Cobol.ts"
 
-export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount
+export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory
+
+export interface ImportResult {
+  readonly imported: number
+  readonly entries: ReadonlyArray<JournalEntry>
+}
 
 // The double-entry journal. Posted entries are immutable: a correction is a
 // new entry with `reverses` pointing at the original.
 export class Ledger extends Context.Service<Ledger, {
   readonly createAccount: (input: NewAccount) => Effect.Effect<Account>
   readonly listAccounts: Effect.Effect<ReadonlyArray<Account>>
+  readonly createCategory: (input: NewCategory) => Effect.Effect<Category, DuplicateCategory>
+  readonly listCategories: Effect.Effect<ReadonlyArray<Category>>
   readonly post: (entry: NewEntry) => Effect.Effect<JournalEntry, PostError>
+  readonly importCsv: (input: {
+    accountId: string
+    csv: string
+  }) => Effect.Effect<ImportResult, PostError | CsvImportError | DuplicateCategory>
   readonly listEntries: Effect.Effect<ReadonlyArray<JournalEntry>>
   readonly balances: Effect.Effect<
     ReadonlyArray<{ readonly accountId: string; readonly balance: Amount.Amount }>,
@@ -24,6 +37,7 @@ export class Ledger extends Context.Service<Ledger, {
     Ledger,
     Effect.gen(function*() {
       const accounts = yield* Ref.make<ReadonlyArray<Account>>([])
+      const categories = yield* Ref.make<ReadonlyArray<Category>>([])
       const entries = yield* Ref.make<ReadonlyArray<JournalEntry>>([])
       const cobol = yield* Cobol
 
@@ -35,21 +49,44 @@ export class Ledger extends Context.Service<Ledger, {
         })
 
       const listAccounts = Ref.get(accounts)
+
+      const createCategory = (input: NewCategory): Effect.Effect<Category, DuplicateCategory> =>
+        Effect.gen(function*() {
+          const existing = yield* Ref.get(categories)
+          if (existing.some((c) => c.name.toLowerCase() === input.name.toLowerCase())) {
+            return yield* new DuplicateCategory({ name: input.name })
+          }
+          const account = yield* createAccount({
+            name: input.name,
+            type: input.accountType,
+            currency: input.currency
+          })
+          const category: Category = { id: crypto.randomUUID(), name: input.name, accountId: account.id }
+          yield* Ref.update(categories, (list) => [...list, category])
+          return category
+        })
+
+      const listCategories = Ref.get(categories)
       const listEntries = Ref.get(entries)
 
-      const post = (input: NewEntry): Effect.Effect<JournalEntry, PostError> =>
+      const postEntry = (entry: JournalEntry): Effect.Effect<JournalEntry, PostError> =>
         Effect.gen(function*() {
-          const entry: JournalEntry = { id: crypto.randomUUID(), ...input }
           if (entry.postings.length < 2) {
             return yield* new InvalidEntry({
               entryId: entry.id,
               reason: "an entry needs at least two postings"
             })
           }
-          const known = new Set((yield* Ref.get(accounts)).map((a) => a.id))
+          const knownAccounts = new Set((yield* Ref.get(accounts)).map((a) => a.id))
           for (const posting of entry.postings) {
-            if (!known.has(posting.accountId)) {
+            if (!knownAccounts.has(posting.accountId)) {
               return yield* new UnknownAccount({ accountId: posting.accountId })
+            }
+          }
+          if (entry.categoryId !== undefined) {
+            const knownCategories = new Set((yield* Ref.get(categories)).map((c) => c.id))
+            if (!knownCategories.has(entry.categoryId)) {
+              return yield* new UnknownCategory({ categoryId: entry.categoryId })
             }
           }
           const total = Amount.sumAll(entry.postings.map((p) => p.amount))
@@ -63,6 +100,61 @@ export class Ledger extends Context.Service<Ledger, {
           return entry
         })
 
+      const post = (input: NewEntry): Effect.Effect<JournalEntry, PostError> =>
+        postEntry({ id: crypto.randomUUID(), ...input })
+
+      // One bank-statement row becomes one balanced entry: the target account
+      // moves by `amount`, the category's account moves by `-amount`.
+      const importCsv = (input: {
+        accountId: string
+        csv: string
+      }): Effect.Effect<ImportResult, PostError | CsvImportError | DuplicateCategory> =>
+        Effect.gen(function*() {
+          const parsed = parseImportRows(input.csv)
+          if (parsed instanceof CsvImportError) return yield* parsed
+          const rows = parsed
+          const knownAccounts = new Set((yield* Ref.get(accounts)).map((a) => a.id))
+          if (!knownAccounts.has(input.accountId)) {
+            return yield* new UnknownAccount({ accountId: input.accountId })
+          }
+          const findOrCreateCategory = (name: string, amount: Amount.Amount): Effect.Effect<Category, DuplicateCategory> =>
+            Effect.gen(function*() {
+              const all = yield* Ref.get(categories)
+              const found = all.find((c) => c.name.toLowerCase() === name.toLowerCase())
+              if (found !== undefined) return found
+              return yield* createCategory({
+                name,
+                accountType: isNegative(amount) ? "Expense" : "Income",
+                currency: "EUR"
+              })
+            })
+          const imported: JournalEntry[] = []
+          for (const row of rows) {
+            const line = row.line
+            const date = yield* Effect.try({
+              try: () => Schema.decodeUnknownSync(Schema.DateFromString)(row.date),
+              catch: () => new CsvImportError({ line, reason: `invalid date "${row.date}"` })
+            })
+            const amount = yield* Effect.try({
+              try: () => Amount.fromString(row.amount),
+              catch: () => new CsvImportError({ line, reason: `invalid amount "${row.amount}"` })
+            })
+            const category = yield* findOrCreateCategory(row.category ?? "Uncategorized", amount)
+            const entry = yield* postEntry({
+              id: crypto.randomUUID(),
+              date,
+              description: row.description,
+              postings: [
+                { accountId: input.accountId, amount },
+                { accountId: category.accountId, amount: Amount.negate(amount) }
+              ],
+              categoryId: category.id
+            })
+            imported.push(entry)
+          }
+          return { imported: imported.length, entries: imported }
+        })
+
       const balances = Effect.gen(function*() {
         const all = yield* Ref.get(entries)
         const csv = all
@@ -72,7 +164,9 @@ export class Ledger extends Context.Service<Ledger, {
         return yield* cobol.balancesFromCsv(csv)
       })
 
-      return Ledger.of({ createAccount, listAccounts, post, listEntries, balances })
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, balances })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }
+
+const isNegative = (a: Amount.Amount): boolean => Amount.format(a).startsWith("-")

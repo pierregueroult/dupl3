@@ -13,6 +13,7 @@ export const JournalEntry = Schema.Struct({
   date: Schema.DateFromString,
   description: Schema.String,
   postings: Schema.Array(Posting),
+  categoryId: Schema.optional(Schema.String),
   reverses: Schema.optional(Schema.String)
 })
 export type JournalEntry = typeof JournalEntry.Type
@@ -21,6 +22,7 @@ export const NewEntry = Schema.Struct({
   date: Schema.DateFromString,
   description: Schema.String,
   postings: Schema.Array(Posting),
+  categoryId: Schema.optional(Schema.String),
   reverses: Schema.optional(Schema.String)
 })
 export type NewEntry = typeof NewEntry.Type

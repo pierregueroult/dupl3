@@ -6,9 +6,9 @@ Monorepo Bun + Effect 4.2 (workspaces: `packages/*`, `apps/*`).
 
 Product vision: see `infos.md` — dupl3 is a personal double-entry accounting app.
 
-- `packages/ledger` (`@dupl3/ledger`) — the financial core. `Amount` = exact decimal (`Schema.BigDecimalFromString`, never floats); `Account` (Asset/Liability/Income/Expense/Equity); `JournalEntry`/`Posting` with typed errors (`UnbalancedEntry`, `InvalidEntry`, `UnknownAccount`); `Ledger` service (create accounts, post balanced immutable entries, balances) with an in-memory implementation. Balances are computed by GnuCOBOL (`cobol/balances.cob`, compiled and run by the `Cobol` service via `effect/process`) — COBOL owns the deterministic fixed-point arithmetic. Invariants are tested in `src/Ledger.test.ts`.
+- `packages/ledger` (`@dupl3/ledger`) — the financial core. `Amount` = exact decimal (`Schema.BigDecimalFromString`, never floats); `Account` (Asset/Liability/Income/Expense/Equity); `Category` (named bucket backed by an Expense/Income account); `JournalEntry`/`Posting` with typed errors (`UnbalancedEntry`, `InvalidEntry`, `UnknownAccount`, `UnknownCategory`, `CsvImportError`); `Ledger` service (create accounts/categories, post balanced immutable entries, `importCsv` for bank statements, balances) with an in-memory implementation. Balances are computed by GnuCOBOL (`cobol/balances.cob`, compiled and run by the `Cobol` service via `effect/process`) — COBOL owns the deterministic fixed-point arithmetic. Invariants are tested in `src/Ledger.test.ts`.
 - `apps/web` (`@dupl3/web`) — Effect UI app (`effect/ui`, `effect/ui/html`): `App` root + routes (`src/routes.ts`), pages under `src/pages/`, entry `src/main.ts` (hydrates SSR pages via `#state`, mounts plain pages in dev). Vite dev server on 5173 proxies `/api` to the API; `vite build` emits `dist/client.js`.
-- `apps/api` (`@dupl3/api`) — Bun server (`@effect/platform-bun` `BunHttpServer`, `effect/http` `HttpRouter`): JSON API under `/api` (`GET /api/ping`, `POST|GET /api/accounts`, `POST|GET /api/entries`, `GET /api/balances`), server-rendered pages via `layerHttp(App, …)` from `effect/ui/html/HtmlServerHttp`, and the built client bundle from `apps/web/dist`. The `Ledger` layer is shared for the whole server.
+- `apps/api` (`@dupl3/api`) — Bun server (`@effect/platform-bun` `BunHttpServer`, `effect/http` `HttpRouter`): JSON API under `/api` (`GET /api/ping`, `POST|GET /api/accounts`, `POST|GET /api/categories`, `POST|GET /api/entries`, `POST /api/import` (bank CSV: `date,description,amount[,category]`), `GET /api/balances`, `GET /api/export/entries.csv`), server-rendered pages via `layerHttp(App, …)` from `effect/ui/html/HtmlServerHttp`, and the built client bundle from `apps/web/dist`. The `Ledger` layer is shared for the whole server.
 
 Decisions (from `infos.md`): modular monolith, no microservices; PostgreSQL is the intended authoritative store but is not installed in this environment yet — `Ledger` has a memory implementation behind the same interface, swap it when PG is available; posted entries are immutable (corrections = reversal entries).
 
@@ -21,7 +21,7 @@ Pattern: Components are Elm-style (`model` / `message` / `update` / `view`); I/O
 - `bun run dev:web` — Vite dev on http://localhost:5173 (proxies `/api` → :3000)
 - `bun run build:web` — build the client bundle to `apps/web/dist`
 - `bun run typecheck`
-- `bun run test` — ledger invariant tests (needs GnuCOBOL's `cobc` on PATH)
+- `bun run test` — ledger invariant tests (need GnuCOBOL's `cobc` on PATH)
 
 ## Vendored Repositories
 

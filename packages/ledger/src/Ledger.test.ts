@@ -133,6 +133,73 @@ test("posted entries are immutable", async () => {
   }))
 })
 
+test("categories: create, list, duplicate rejected", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
+    expect(food.accountId).not.toBe("")
+    const dup = yield* Effect.flip(ledger.createCategory({ name: "food", accountType: "Expense", currency: "EUR" }))
+    expect(dup._tag).toBe("DuplicateCategory")
+    expect((yield* ledger.listCategories).map((c) => c.name)).toEqual(["Food"])
+  }))
+})
+
+test("posting an entry with an unknown category is rejected", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const error = yield* Effect.flip(ledger.post({
+      date: new Date("2026-12-06"),
+      description: "x",
+      categoryId: "nope",
+      postings: [
+        { accountId: checking.id, amount: Amount.fromString("1") },
+        { accountId: checking.id, amount: Amount.fromString("-1") }
+      ]
+    }))
+    expect(error._tag).toBe("UnknownCategory")
+  }))
+})
+
+test("importCsv turns statement rows into balanced categorized entries", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const csv = [
+      "date,description,amount,category",
+      "2026-12-01,Salary,2500,Salary",
+      "2026-12-02,\"Grocery store, corner\",-42.10,Food",
+      "2026-12-03,Coffee,-3.50"
+    ].join("\n")
+    const result = yield* ledger.importCsv({ accountId: checking.id, csv })
+    expect(result.imported).toBe(3)
+    const entries = yield* ledger.listEntries
+    expect(entries.length).toBe(3)
+    const grocery = entries[1]!
+    expect(grocery.description).toBe("Grocery store, corner")
+    const categories = yield* ledger.listCategories
+    expect(categories.map((c) => c.name).sort()).toEqual(["Food", "Salary", "Uncategorized"])
+    const balances = yield* ledger.balances
+    const byId = new Map(balances.map((b) => [b.accountId, Amount.format(b.balance)]))
+    expect(byId.get(checking.id)).toBe("2454.4")
+    const foodCategory = categories.find((c) => c.name === "Food")!
+    expect(byId.get(foodCategory.accountId)).toBe("42.1")
+  }))
+})
+
+test("importCsv reports the line of a bad amount", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const error = yield* Effect.flip(ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount\n2026-12-01,ok,-10\n2026-12-02,bad,abc"
+    }))
+    expect(error._tag).toBe("CsvImportError")
+    if (error._tag === "CsvImportError") {
+      expect(error.line).toBe(3)
+      expect(error.reason).toContain("abc")
+    }
+  }))
+})
+
 test("balances are exact for amounts that break floats", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking, expense } = yield* setup

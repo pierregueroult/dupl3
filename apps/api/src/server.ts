@@ -1,4 +1,4 @@
-import { Account, Amount, JournalEntry, Ledger, NewAccount, NewEntry } from "@dupl3/ledger"
+import { Account, Amount, Category, JournalEntry, Ledger, NewAccount, NewCategory, NewEntry, format as formatAmount } from "@dupl3/ledger"
 import { App, AppRoute } from "@dupl3/web"
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
@@ -30,6 +30,37 @@ const newAccountBody = HttpServerRequest.schemaBodyJson(NewAccount)
 const newEntryBody = HttpServerRequest.schemaBodyJson(NewEntry)
 const Balance = Schema.Struct({ accountId: Schema.String, balance: Amount })
 const balancesJson = HttpServerResponse.schemaJson(Schema.Array(Balance))
+const categoryJson = HttpServerResponse.schemaJson(Category)
+const categoriesJson = HttpServerResponse.schemaJson(Schema.Array(Category))
+const newCategoryBody = HttpServerRequest.schemaBodyJson(NewCategory)
+const importBody = HttpServerRequest.schemaBodyJson(Schema.Struct({
+  accountId: Schema.String,
+  csv: Schema.String
+}))
+const importResultJson = HttpServerResponse.schemaJson(Schema.Struct({
+  imported: Schema.Number,
+  entries: Schema.Array(JournalEntry)
+}))
+
+const csvCell = (value: string) =>
+  /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
+
+const entriesCsv = (entries: ReadonlyArray<JournalEntry>): string => {
+  const header = "entryId,date,description,categoryId,accountId,amount"
+  const lines = entries.flatMap((entry) =>
+    entry.postings.map((posting) =>
+      [
+        entry.id,
+        entry.date.toISOString().slice(0, 10),
+        entry.description,
+        entry.categoryId ?? "",
+        posting.accountId,
+        formatAmount(posting.amount)
+      ].map(csvCell).join(",")
+    )
+  )
+  return [header, ...lines].join("\n") + "\n"
+}
 
 const LedgerApi = HttpRouter.addAll([
   HttpRouter.route("POST", "/api/accounts", Effect.gen(function*() {
@@ -61,7 +92,38 @@ const LedgerApi = HttpRouter.addAll([
   }).pipe(
     Effect.catchTag("CobolError", (e) =>
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
-  ))
+  )),
+  HttpRouter.route("POST", "/api/categories", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* categoryJson(yield* ledger.createCategory(yield* newCategoryBody))
+  }).pipe(
+    Effect.catchTag("DuplicateCategory", (e) =>
+      Effect.succeed(HttpServerResponse.text(`category already exists: ${e.name}`, { status: 409 })))
+  )),
+  HttpRouter.route("GET", "/api/categories", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* categoriesJson(yield* ledger.listCategories)
+  })),
+  HttpRouter.route("POST", "/api/import", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const body = yield* importBody
+    return yield* importResultJson(yield* ledger.importCsv(body))
+  }).pipe(
+    Effect.catchTags({
+      CsvImportError: (e) =>
+        Effect.succeed(HttpServerResponse.text(`line ${e.line}: ${e.reason}`, { status: 422 })),
+      UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      DuplicateCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 409 }))
+    })
+  )),
+  HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const csv = entriesCsv(yield* ledger.listEntries)
+    return HttpServerResponse.text(csv, {
+      contentType: "text/csv; charset=utf-8",
+      headers: { "content-disposition": "attachment; filename=\"entries.csv\"" }
+    })
+  }))
 ])
 
 const distDir = new URL("../../web/dist", import.meta.url).pathname
