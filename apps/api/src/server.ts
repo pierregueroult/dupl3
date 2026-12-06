@@ -377,6 +377,33 @@ const LedgerApi = HttpRouter.addAll([
       contentType: "text/csv; charset=utf-8",
       headers: { "content-disposition": "attachment; filename=\"entries.csv\"" }
     })
+  })),
+  // Full workspace export (accounts, categories, journal, budgets, recurring,
+  // loans) as JSON — vendor-lock-in-free data portability.
+  HttpRouter.route("GET", "/api/export/all.json", Effect.gen(function*() {
+    const ledger = yield* ledgerFor
+    const data = yield* Effect.all({
+      accounts: ledger.listAccounts,
+      categories: ledger.listCategories,
+      entries: ledger.listEntries,
+      budgets: ledger.listBudgets,
+      recurring: ledger.listRecurring,
+      loans: ledger.listLoans
+    })
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      accounts: Schema.encodeSync(Schema.Array(Account))(data.accounts),
+      categories: Schema.encodeSync(Schema.Array(Category))(data.categories),
+      entries: Schema.encodeSync(Schema.Array(EntryStatus))(data.entries),
+      budgets: Schema.encodeSync(Schema.Array(Budget))(data.budgets),
+      recurring: Schema.encodeSync(Schema.Array(RecurringPayment))(data.recurring),
+      loans: Schema.encodeSync(Schema.Array(Loan))(data.loans)
+    }
+    return HttpServerResponse.text(JSON.stringify(payload, null, 2), {
+      contentType: "application/json; charset=utf-8",
+      headers: { "content-disposition": "attachment; filename=\"dupl3-export.json\"" }
+    })
   }))
 ])
 
