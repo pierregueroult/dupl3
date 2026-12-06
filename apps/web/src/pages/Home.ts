@@ -132,6 +132,37 @@ class LoadRecurring extends Query.Service<LoadRecurring>()("app/Recurring", {
   )
 }
 
+const ForecastSchema = Schema.Array(Schema.Struct({
+  accountId: Schema.String,
+  name: Schema.String,
+  currentBalance: Amount,
+  projections: Schema.Array(Schema.Struct({
+    month: Schema.String,
+    delta: Amount,
+    balance: Amount
+  }))
+}))
+
+class LoadForecast extends Query.Service<LoadForecast>()("app/Forecast", {
+  args: { until: Schema.String },
+  success: ForecastSchema,
+  staleTime: "30 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+        HttpClient.filterStatusOk
+      )
+      return ({ until }) =>
+        client.get("/forecast", { urlParams: { until } }).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(ForecastSchema)),
+          Effect.orDie
+        )
+    })
+  )
+}
+
 const HomeMessage = UiSchema.TaggedEnum({
   ReceivedOverview: { overview: Overview }
 })
@@ -164,6 +195,10 @@ const HomeDef = Html.component({
     recurring: {
       query: LoadRecurring,
       args: () => ({})
+    },
+    forecast: {
+      query: LoadForecast,
+      args: () => ({ until: new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString().slice(0, 10) })
     }
   }
 }).make({
@@ -233,6 +268,21 @@ const HomeDef = Html.component({
                 )
               )
       }),
+      h.h2("Forecast"),
+      AsyncResult.match(h.queries.forecast, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load forecast."),
+        onSuccess: ({ value }) =>
+          h.ul.attr("aria-label", "Forecast").children(
+            value.flatMap((f) =>
+              f.projections.map((p) =>
+                h.li.key(`${f.accountId}-${p.month}`).children(
+                  `${f.name} ${p.month}: ${formatAmount(p.delta)} → ${formatAmount(p.balance)}`
+                )
+              )
+            )
+          )
+      }),
       h.h2("Journal"),
       AsyncResult.match(h.queries.entries, {
         onInitial: () => h.p("Loading…"),
@@ -249,4 +299,4 @@ const HomeDef = Html.component({
     )
 })
 
-export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer, LoadRecurring.layer])
+export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer, LoadRecurring.layer, LoadForecast.layer])

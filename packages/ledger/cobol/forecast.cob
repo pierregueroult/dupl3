@@ -1,0 +1,123 @@
+IDENTIFICATION DIVISION.
+PROGRAM-ID. FORECAST.
+*> Reads recurring payments from the file given as first argument:
+*>   R,accountId,amount,dayOfMonth,nextDate(YYYY-MM-DD)
+*> and an until-date (YYYY-MM-DD) as second argument. Prints one
+*> "accountId|YYYY-MM,total" line per account per month up to the until date
+*> (inclusive), sorted. Deterministic fixed-point arithmetic.
+ENVIRONMENT DIVISION.
+INPUT-OUTPUT SECTION.
+FILE-CONTROL.
+    SELECT REC-FILE ASSIGN TO WS-FILE-NAME
+        ORGANIZATION IS LINE SEQUENTIAL.
+DATA DIVISION.
+FILE SECTION.
+FD  REC-FILE.
+01  REC-REC                     PIC X(512).
+WORKING-STORAGE SECTION.
+01  WS-FILE-NAME                PIC X(512).
+01  WS-UNTIL                    PIC X(10).
+01  WS-EOF                      PIC X VALUE "N".
+01  WS-TAG                      PIC X.
+01  WS-ACCT                     PIC X(64).
+01  WS-AMT-STR                  PIC X(32).
+01  WS-DAY-STR                  PIC X(4).
+01  WS-NEXT                     PIC X(10).
+01  WS-AMT                      PIC S9(12)V9(4).
+01  WS-DAY                      PIC 9(2) COMP-5.
+01  WS-Y                        PIC 9(4) COMP-5.
+01  WS-M                        PIC 9(2) COMP-5.
+01  WS-D8                       PIC 9(8).
+01  WS-D                        PIC 9(2) COMP-5.
+01  WS-KEY                      PIC X(80).
+01  WS-OUT                      PIC -(12)9.9999.
+01  WS-COUNT                    PIC 9(4) COMP-5 VALUE 0.
+01  WS-I                        PIC 9(4) COMP-5.
+01  WS-J                        PIC 9(4) COMP-5.
+01  WS-HOLD                     PIC X(128).
+01  KEY-TABLE.
+    02  KEY-ENTRY OCCURS 2000 TIMES.
+        03  K-KEY               PIC X(80).
+        03  K-TOTAL             PIC S9(15)V9(4) VALUE 0.
+PROCEDURE DIVISION.
+    ACCEPT WS-FILE-NAME FROM ARGUMENT-VALUE
+    ACCEPT WS-UNTIL FROM ARGUMENT-VALUE
+    OPEN INPUT REC-FILE
+    PERFORM UNTIL WS-EOF = "Y"
+        READ REC-FILE
+            AT END MOVE "Y" TO WS-EOF
+            NOT AT END PERFORM HANDLE-REC
+        END-READ
+    END-PERFORM
+    CLOSE REC-FILE
+    PERFORM SORT-TABLE
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-COUNT
+        MOVE K-TOTAL(WS-I) TO WS-OUT
+        DISPLAY FUNCTION TRIM(K-KEY(WS-I)) "," FUNCTION TRIM(WS-OUT)
+    END-PERFORM
+    STOP RUN.
+
+HANDLE-REC.
+    UNSTRING REC-REC DELIMITED BY ","
+        INTO WS-TAG WS-ACCT WS-AMT-STR WS-DAY-STR WS-NEXT
+    IF WS-TAG NOT = "R"
+        EXIT PARAGRAPH
+    END-IF
+    MOVE FUNCTION NUMVAL(WS-AMT-STR) TO WS-AMT
+    MOVE FUNCTION NUMVAL(WS-DAY-STR) TO WS-DAY
+    PERFORM UNTIL WS-NEXT > WS-UNTIL
+        UNSTRING WS-NEXT DELIMITED BY "-" INTO WS-Y WS-M
+        MOVE SPACES TO WS-KEY
+        STRING FUNCTION TRIM(WS-ACCT) DELIMITED BY SIZE
+               "|" DELIMITED BY SIZE
+               WS-NEXT(1:7) DELIMITED BY SIZE
+               INTO WS-KEY
+        PERFORM ADD-TO-KEY
+        PERFORM ADVANCE-NEXT
+    END-PERFORM.
+
+ADD-TO-KEY.
+    MOVE 0 TO WS-I
+    PERFORM UNTIL WS-I >= WS-COUNT
+               OR FUNCTION TRIM(WS-KEY) = FUNCTION TRIM(K-KEY(WS-I + 1))
+        ADD 1 TO WS-I
+    END-PERFORM
+    IF WS-I >= WS-COUNT
+        ADD 1 TO WS-COUNT
+        MOVE WS-KEY TO K-KEY(WS-COUNT)
+        MOVE 0 TO K-TOTAL(WS-COUNT)
+    END-IF
+    ADD WS-AMT TO K-TOTAL(WS-I + 1).
+
+ADVANCE-NEXT.
+    UNSTRING WS-NEXT DELIMITED BY "-" INTO WS-Y WS-M
+    IF WS-M = 12
+        MOVE 1 TO WS-M
+        ADD 1 TO WS-Y
+    ELSE
+        ADD 1 TO WS-M
+    END-IF
+    MOVE WS-Y TO WS-D8(1:4)
+    MOVE WS-M TO WS-D8(5:2)
+    MOVE 1 TO WS-D8(7:2)
+    COMPUTE WS-D8 = FUNCTION INTEGER-OF-DATE(WS-D8) - 1
+    COMPUTE WS-D = FUNCTION MOD(FUNCTION DATE-OF-INTEGER(WS-D8), 100)
+    IF WS-DAY < WS-D
+        MOVE WS-DAY TO WS-D
+    END-IF
+    MOVE WS-Y TO WS-NEXT(1:4)
+    MOVE "-" TO WS-NEXT(5:1)
+    MOVE WS-M TO WS-NEXT(6:2)
+    MOVE "-" TO WS-NEXT(8:1)
+    MOVE WS-D TO WS-NEXT(9:2).
+
+SORT-TABLE.
+    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I >= WS-COUNT
+        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-COUNT - WS-I
+            IF FUNCTION TRIM(K-KEY(WS-J)) > FUNCTION TRIM(K-KEY(WS-J + 1))
+                MOVE KEY-ENTRY(WS-J) TO WS-HOLD
+                MOVE KEY-ENTRY(WS-J + 1) TO KEY-ENTRY(WS-J)
+                MOVE WS-HOLD TO KEY-ENTRY(WS-J + 1)
+            END-IF
+        END-PERFORM
+    END-PERFORM.

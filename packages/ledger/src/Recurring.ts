@@ -1,9 +1,9 @@
 import { Schema } from "effect"
 import { Amount } from "./Amount.ts"
 
-// A recurring payment (subscription, rent, salary...). Each due date posts
-// one balanced entry: `-amount` on the account, `+amount` on the category's
-// account.
+// A recurring payment (subscription, rent, salary...). `amount` is the signed
+// movement on `accountId` (negative = money out). Each due date posts one
+// balanced entry: `amount` on the account, `-amount` on the category's account.
 export const RecurringPayment = Schema.Struct({
   id: Schema.String,
   description: Schema.String,

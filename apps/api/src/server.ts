@@ -40,6 +40,20 @@ const recurringResultJson = HttpServerResponse.schemaJson(Schema.Struct({
   processed: Schema.Number,
   entries: Schema.Array(JournalEntry)
 }))
+const ForecastSchema = Schema.Array(Schema.Struct({
+  accountId: Schema.String,
+  name: Schema.String,
+  currentBalance: Amount,
+  projections: Schema.Array(Schema.Struct({
+    month: Schema.String,
+    delta: Amount,
+    balance: Amount
+  }))
+}))
+const forecastJson = HttpServerResponse.schemaJson(ForecastSchema)
+const untilParam = HttpRouter.schemaParams(Schema.Struct({
+  until: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)))
+}))
 const entryIdParam = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
 const newAccountBody = HttpServerRequest.schemaBodyJson(NewAccount)
 const newEntryBody = HttpServerRequest.schemaBodyJson(NewEntry)
@@ -229,6 +243,17 @@ const LedgerApi = HttpRouter.addAll([
       UnknownAccount: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
       UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
     })
+  )),
+  HttpRouter.route("GET", "/api/forecast", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const { until } = yield* untilParam
+    const untilDate = until !== undefined
+      ? new Date(`${until}T00:00:00.000Z`)
+      : new Date(Date.now() + 180 * 24 * 3600 * 1000)
+    return yield* forecastJson(yield* ledger.forecast(untilDate))
+  }).pipe(
+    Effect.catchTag("CobolError", (e) =>
+      Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
   )),
   HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
     const ledger = yield* Ledger

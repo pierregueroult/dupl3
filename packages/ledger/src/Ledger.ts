@@ -37,6 +37,19 @@ export interface RecurringResult {
   readonly entries: ReadonlyArray<JournalEntry>
 }
 
+export interface ForecastMonth {
+  readonly month: string
+  readonly delta: Amount.Amount
+  readonly balance: Amount.Amount
+}
+
+export interface AccountForecast {
+  readonly accountId: string
+  readonly name: string
+  readonly currentBalance: Amount.Amount
+  readonly projections: ReadonlyArray<ForecastMonth>
+}
+
 // The double-entry journal. Posted entries are immutable: a correction is a
 // new entry with `reverses` pointing at the original.
 export class Ledger extends Context.Service<Ledger, {
@@ -60,6 +73,7 @@ export class Ledger extends Context.Service<Ledger, {
   ) => Effect.Effect<RecurringPayment, UnknownAccount | UnknownCategory | InvalidRecurring>
   readonly listRecurring: Effect.Effect<ReadonlyArray<RecurringPayment>>
   readonly processRecurring: (now?: Date) => Effect.Effect<RecurringResult, PostError>
+  readonly forecast: (until: Date) => Effect.Effect<ReadonlyArray<AccountForecast>, CobolError>
   readonly setBudget: (input: NewBudget) => Effect.Effect<Budget, UnknownCategory | InvalidBudget>
   readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
   readonly budgetStatus: (
@@ -266,8 +280,8 @@ export class Ledger extends Context.Service<Ledger, {
           if (!cats.some((c) => c.id === input.categoryId)) {
             return yield* new UnknownCategory({ categoryId: input.categoryId })
           }
-          if (Amount.format(input.amount).startsWith("-") || Amount.isZero(input.amount)) {
-            return yield* new InvalidRecurring({ reason: "amount must be positive" })
+          if (Amount.isZero(input.amount)) {
+            return yield* new InvalidRecurring({ reason: "amount must be non-zero" })
           }
           const payment: RecurringPayment = {
             id: crypto.randomUUID(),
@@ -297,8 +311,8 @@ export class Ledger extends Context.Service<Ledger, {
                 date: next,
                 description: r.description,
                 postings: [
-                  { accountId: r.accountId, amount: Amount.negate(r.amount) },
-                  { accountId: category.accountId, amount: r.amount }
+                  { accountId: r.accountId, amount: r.amount },
+                  { accountId: category.accountId, amount: Amount.negate(r.amount) }
                 ],
                 categoryId: r.categoryId
               })
@@ -312,6 +326,46 @@ export class Ledger extends Context.Service<Ledger, {
             }
           }
           return { processed: created.length, entries: created }
+        })
+
+      // Cash-flow forecast: recurring payments projected month by month by
+      // COBOL, cumulated from each account's current balance.
+      const forecast = (until: Date): Effect.Effect<ReadonlyArray<AccountForecast>, CobolError> =>
+        Effect.gen(function*() {
+          const recs = yield* Ref.get(recurring)
+          const accts = yield* Ref.get(accounts)
+          const csv = recs
+            .map((r) => `R,${r.accountId},${Amount.format(r.amount)},${r.dayOfMonth},${r.nextDate.toISOString().slice(0, 10)}`)
+            .join("\n")
+          const rows = yield* cobol.forecastFromCsv(csv, until.toISOString().slice(0, 10))
+          const balances = yield* cobol.balancesFromCsv(yield* postingsCsv)
+          const currentByAccount = new Map(balances.map((b) => [b.accountId, b.balance]))
+          const monthsByAccount = new Map<string, Map<string, Amount.Amount>>()
+          for (const row of rows) {
+            let months = monthsByAccount.get(row.accountId)
+            if (months === undefined) {
+              months = new Map()
+              monthsByAccount.set(row.accountId, months)
+            }
+            months.set(row.month, Amount.sum(months.get(row.month) ?? Amount.zero, row.total))
+          }
+          const accountIds = [...new Set([...monthsByAccount.keys(), ...accts.map((a) => a.id)])].sort()
+          return accountIds.map((accountId) => {
+            const current = currentByAccount.get(accountId) ?? Amount.zero
+            const months = [...(monthsByAccount.get(accountId)?.entries() ?? [])]
+              .sort((a, b) => a[0].localeCompare(b[0]))
+            let balance = current
+            const projections = months.map(([month, delta]) => {
+              balance = Amount.sum(balance, delta)
+              return { month, delta, balance }
+            })
+            return {
+              accountId,
+              name: accts.find((a) => a.id === accountId)?.name ?? accountId,
+              currentBalance: current,
+              projections
+            }
+          })
         })
 
       // One budget per category: setting a budget for an existing category
@@ -394,7 +448,7 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, setBudget, listBudgets, budgetStatus, balances, summary })
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, reconcile, unreconcile, reconciliation, addRecurring, listRecurring, processRecurring, forecast, setBudget, listBudgets, budgetStatus, balances, summary })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }

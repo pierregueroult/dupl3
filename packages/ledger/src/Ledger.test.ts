@@ -296,7 +296,7 @@ test("recurring: add validates account/category/amount, nextDate is the next occ
     expect(err1._tag).toBe("UnknownAccount")
     const err2 = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("10"), accountId: checking.id, categoryId: "nope", dayOfMonth: 15 }))
     expect(err2._tag).toBe("UnknownCategory")
-    const err3 = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("-10"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 }))
+    const err3 = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("0"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 }))
     expect(err3._tag).toBe("InvalidRecurring")
     const r = yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("800"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 })
     expect(r.nextDate.getUTCDate()).toBe(15)
@@ -308,7 +308,7 @@ test("recurring: processRecurring posts every due date once and advances nextDat
   await withLedger(Effect.gen(function*() {
     const { ledger, checking } = yield* setup
     const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
-    const r = yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("800"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 })
+    const r = yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("-800"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 })
     const now = new Date(Date.UTC(2027, 1, 20)) // 2027-02-20
     const result = yield* ledger.processRecurring(now)
     expect(result.processed).toBe(3) // 2026-12-15, 2027-01-15, 2027-02-15
@@ -331,6 +331,28 @@ test("recurring: day 31 clamps to short months", async () => {
   const n = nextOccurrence(31, new Date(Date.UTC(2027, 0, 30)))
   expect(n.toISOString()).toBe("2027-01-31T00:00:00.000Z")
   expect(advanceMonth(n, 31).toISOString()).toBe("2027-02-28T00:00:00.000Z")
+})
+
+test("forecast projects recurring payments per month, cumulated from current balance (COBOL)", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
+    const salary = yield* ledger.createCategory({ name: "Salary", accountType: "Income", currency: "EUR" })
+    yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("-800"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 })
+    yield* ledger.addRecurring({ description: "Salary", amount: Amount.fromString("2500"), accountId: checking.id, categoryId: salary.id, dayOfMonth: 1 })
+    yield* ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount\n2026-12-02,Groceries,-42.10"
+    })
+    const result = yield* ledger.forecast(new Date(Date.UTC(2027, 1, 28))) // 2027-02-28
+    const checkingForecast = result.find((f) => f.accountId === checking.id)!
+    expect(Amount.format(checkingForecast.currentBalance)).toBe("-42.1")
+    // salary (day 1) starts next month; rent (day 15) starts this month
+    expect(checkingForecast.projections.map((p) => p.month)).toEqual(["2026-12", "2027-01", "2027-02"])
+    expect(Amount.format(checkingForecast.projections[0]!.delta)).toBe("-800")
+    expect(Amount.format(checkingForecast.projections[1]!.delta)).toBe("1700")
+    expect(Amount.format(checkingForecast.projections[2]!.balance)).toBe("2557.9")
+  }))
 })
 
 test("balances are exact for amounts that break floats", async () => {

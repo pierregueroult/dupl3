@@ -20,6 +20,12 @@ export interface Summary {
   readonly netWorth: Amount
 }
 
+export interface ForecastRow {
+  readonly accountId: string
+  readonly month: string
+  readonly total: Amount
+}
+
 // Compiles and runs the GnuCOBOL programs that compute the ledger's financial
 // figures. COBOL owns the deterministic fixed-point arithmetic.
 export class Cobol extends Context.Service<Cobol, {
@@ -32,6 +38,10 @@ export class Cobol extends Context.Service<Cobol, {
     csv: string,
     month: string
   ) => Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
+  readonly forecastFromCsv: (
+    csv: string,
+    until: string
+  ) => Effect.Effect<ReadonlyArray<ForecastRow>, CobolError>
 }>()("dupl3/Cobol") {
   static readonly layer = Layer.effect(
     Cobol,
@@ -51,6 +61,7 @@ export class Cobol extends Context.Service<Cobol, {
       yield* compile("balances.cob", bin("balances"))
       yield* compile("summary.cob", bin("summary"))
       yield* compile("spending.cob", bin("spending"))
+      yield* compile("forecast.cob", bin("forecast"))
 
       // Postings CSV lines: `accountId,amount,flag`. `flagFilter` ("0"/"1")
       // restricts the balances to postings with that flag.
@@ -124,7 +135,31 @@ export class Cobol extends Context.Service<Cobol, {
             })
         })
 
-      return Cobol.of({ balancesFromCsv, summary, spendingFromCsv })
+      // Recurring payments: `R,accountId,amount,dayOfMonth,nextDate` lines,
+      // projected month by month up to `until` (YYYY-MM-DD).
+      const forecastFromCsv = (csv: string, until: string) =>
+        Effect.gen(function*() {
+          const file = path.join(dir, "recurring.csv")
+          yield* fs.writeFileString(file, csv).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          )
+          const lines = yield* spawner.lines(ChildProcess.make(bin("forecast"), [file, until])).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `forecast failed: ${error.message}` }))
+          )
+          return lines
+            .filter((line) => line.trim() !== "")
+            .map((line) => {
+              const [key, total] = line.split(",")
+              const [accountId, month] = key!.split("|")
+              return {
+                accountId: accountId!.trim(),
+                month: month!.trim(),
+                total: fromString(total!.trim())
+              }
+            })
+        })
+
+      return Cobol.of({ balancesFromCsv, summary, spendingFromCsv, forecastFromCsv })
     })
   )
 }
