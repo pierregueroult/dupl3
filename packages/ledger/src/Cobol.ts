@@ -27,6 +27,10 @@ export class Cobol extends Context.Service<Cobol, {
     csv: string
   ) => Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
   readonly summary: (ledgerFile: string) => Effect.Effect<Summary, CobolError>
+  readonly spendingFromCsv: (
+    csv: string,
+    month: string
+  ) => Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
 }>()("dupl3/Cobol") {
   static readonly layer = Layer.effect(
     Cobol,
@@ -45,6 +49,7 @@ export class Cobol extends Context.Service<Cobol, {
         )
       yield* compile("balances.cob", bin("balances"))
       yield* compile("summary.cob", bin("summary"))
+      yield* compile("spending.cob", bin("spending"))
 
       const balancesFromCsv = (csv: string) =>
         Effect.gen(function*() {
@@ -96,7 +101,26 @@ export class Cobol extends Context.Service<Cobol, {
           }
         })
 
-      return Cobol.of({ balancesFromCsv, summary })
+      // Postings with dates: `P,accountId,amount,YYYY-MM-DD` lines, filtered
+      // by `month` (YYYY-MM).
+      const spendingFromCsv = (csv: string, month: string) =>
+        Effect.gen(function*() {
+          const file = path.join(dir, "spending.csv")
+          yield* fs.writeFileString(file, csv).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          )
+          const lines = yield* spawner.lines(ChildProcess.make(bin("spending"), [file, month])).pipe(
+            Effect.mapError((error) => new CobolError({ reason: `spending failed: ${error.message}` }))
+          )
+          return lines
+            .filter((line) => line.trim() !== "")
+            .map((line) => {
+              const [accountId, amount] = line.split(",")
+              return { accountId: accountId!.trim(), balance: fromString(amount!.trim()) }
+            })
+        })
+
+      return Cobol.of({ balancesFromCsv, summary, spendingFromCsv })
     })
   )
 }

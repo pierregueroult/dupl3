@@ -218,6 +218,42 @@ test("summary computes assets, income, expenses and net worth via COBOL", async 
   }))
 })
 
+test("budgets: set, upsert, unknown category and non-positive rejected", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
+    const b = yield* ledger.setBudget({ categoryId: food.id, amount: Amount.fromString("300") })
+    expect(Amount.format(b.amount)).toBe("300")
+    const b2 = yield* ledger.setBudget({ categoryId: food.id, amount: Amount.fromString("350") })
+    expect(b2.id).toBe(b.id)
+    expect((yield* ledger.listBudgets).length).toBe(1)
+    expect(Amount.format((yield* ledger.listBudgets)[0]!.amount)).toBe("350")
+    const err1 = yield* Effect.flip(ledger.setBudget({ categoryId: "nope", amount: Amount.fromString("10") }))
+    expect(err1._tag).toBe("UnknownCategory")
+    const err2 = yield* Effect.flip(ledger.setBudget({ categoryId: food.id, amount: Amount.fromString("-5") }))
+    expect(err2._tag).toBe("InvalidBudget")
+  }))
+})
+
+test("budgetStatus counts only the given month (COBOL), remaining = amount - spent", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
+    yield* ledger.setBudget({ categoryId: food.id, amount: Amount.fromString("100") })
+    yield* ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount,category\n2026-12-02,Groceries,-42.10,Food\n2026-12-15,More food,-10,Food\n2026-11-30,Last month,-99,Food"
+    })
+    const status = yield* ledger.budgetStatus("2026-12")
+    expect(status.length).toBe(1)
+    expect(status[0]!.name).toBe("Food")
+    expect(Amount.format(status[0]!.spent)).toBe("52.1")
+    expect(Amount.format(status[0]!.remaining)).toBe("47.9")
+    const nov = yield* ledger.budgetStatus("2026-11")
+    expect(Amount.format(nov[0]!.spent)).toBe("99")
+  }))
+})
+
 test("balances are exact for amounts that break floats", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking, expense } = yield* setup

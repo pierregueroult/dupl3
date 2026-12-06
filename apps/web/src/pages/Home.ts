@@ -1,4 +1,4 @@
-import { Account, Amount, JournalEntry, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, BudgetStatus, JournalEntry, format as formatAmount } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncResult } from "effect/reactivity"
@@ -90,6 +90,28 @@ class LoadSummary extends Query.Service<LoadSummary>()("app/Summary", {
   )
 }
 
+const currentMonth = () => new Date().toISOString().slice(0, 7)
+
+class LoadBudgets extends Query.Service<LoadBudgets>()("app/Budgets", {
+  args: { month: Schema.String },
+  success: Schema.Array(BudgetStatus),
+  staleTime: "5 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function*() {
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequestInput(HttpClientRequest.prependUrl("/api")),
+        HttpClient.filterStatusOk
+      )
+      return ({ month }) =>
+        client.get("/budgets/status", { urlParams: { month } }).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(BudgetStatus))),
+          Effect.orDie
+        )
+    })
+  )
+}
+
 const HomeMessage = UiSchema.TaggedEnum({
   ReceivedOverview: { overview: Overview }
 })
@@ -114,6 +136,10 @@ const HomeDef = Html.component({
     summary: {
       query: LoadSummary,
       args: () => ({})
+    },
+    budgets: {
+      query: LoadBudgets,
+      args: () => ({ month: currentMonth() })
     }
   }
 }).make({
@@ -153,6 +179,21 @@ const HomeDef = Html.component({
           )
         }
       }),
+      h.h2("Budgets"),
+      AsyncResult.match(h.queries.budgets, {
+        onInitial: () => h.p("Loading…"),
+        onFailure: () => h.p.attr("role", "alert").children("Couldn't load budgets."),
+        onSuccess: ({ value }) =>
+          value.length === 0
+            ? h.p("No budgets yet.")
+            : h.ul.attr("aria-label", "Budgets").children(
+                value.map((b) =>
+                  h.li.key(b.budgetId).children(
+                    `${b.name}: ${formatAmount(b.spent)} / ${formatAmount(b.amount)} (left: ${formatAmount(b.remaining)})`
+                  )
+                )
+              )
+      }),
       h.h2("Journal"),
       AsyncResult.match(h.queries.entries, {
         onInitial: () => h.p("Loading…"),
@@ -169,4 +210,4 @@ const HomeDef = Html.component({
     )
 })
 
-export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer])
+export const Home = Component.provide(HomeDef, [LoadOverview.layer, LoadEntries.layer, LoadSummary.layer, LoadBudgets.layer])

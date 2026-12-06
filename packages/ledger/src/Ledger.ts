@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Ref, Schema } from "effect"
 import * as Amount from "./Amount.ts"
 import { Account, NewAccount, UnknownAccount } from "./Account.ts"
+import { Budget, BudgetStatus, InvalidBudget, NewBudget } from "./Budget.ts"
 import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
 import { CsvImportError, parseImportRows } from "./Csv.ts"
 import { InvalidEntry, JournalEntry, NewEntry, UnbalancedEntry } from "./Entry.ts"
@@ -36,6 +37,11 @@ export class Ledger extends Context.Service<Ledger, {
     csv: string
   }) => Effect.Effect<ImportResult, PostError | CsvImportError | DuplicateCategory>
   readonly listEntries: Effect.Effect<ReadonlyArray<JournalEntry>>
+  readonly setBudget: (input: NewBudget) => Effect.Effect<Budget, UnknownCategory | InvalidBudget>
+  readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
+  readonly budgetStatus: (
+    month: string
+  ) => Effect.Effect<ReadonlyArray<BudgetStatus>, CobolError>
   readonly balances: Effect.Effect<
     ReadonlyArray<{ readonly accountId: string; readonly balance: Amount.Amount }>,
     CobolError
@@ -50,6 +56,7 @@ export class Ledger extends Context.Service<Ledger, {
       const accounts = yield* Ref.make<ReadonlyArray<Account>>([])
       const categories = yield* Ref.make<ReadonlyArray<Category>>([])
       const entries = yield* Ref.make<ReadonlyArray<JournalEntry>>([])
+      const budgets = yield* Ref.make<ReadonlyArray<Budget>>([])
       const cobol = yield* Cobol
 
       const createAccount = (input: NewAccount): Effect.Effect<Account> =>
@@ -175,6 +182,61 @@ export class Ledger extends Context.Service<Ledger, {
         return yield* cobol.balancesFromCsv(csv)
       })
 
+      // One budget per category: setting a budget for an existing category
+      // replaces its amount.
+      const setBudget = (input: NewBudget): Effect.Effect<Budget, UnknownCategory | InvalidBudget> =>
+        Effect.gen(function*() {
+          const cats = yield* Ref.get(categories)
+          if (!cats.some((c) => c.id === input.categoryId)) {
+            return yield* new UnknownCategory({ categoryId: input.categoryId })
+          }
+          if (Amount.format(input.amount).startsWith("-") || Amount.isZero(input.amount)) {
+            return yield* new InvalidBudget({ reason: "budget amount must be positive" })
+          }
+          const existing = (yield* Ref.get(budgets)).find((b) => b.categoryId === input.categoryId)
+          const budget: Budget = existing !== undefined
+            ? { ...existing, amount: input.amount }
+            : { id: crypto.randomUUID(), categoryId: input.categoryId, amount: input.amount }
+          yield* Ref.update(budgets, (list) => {
+            const idx = list.findIndex((b) => b.categoryId === input.categoryId)
+            return idx === -1 ? [...list, budget] : list.map((b, i) => (i === idx ? budget : b))
+          })
+          return budget
+        })
+
+      const listBudgets = Ref.get(budgets)
+
+      // Spending per account for one month is computed by COBOL; the budget
+      // status maps category accounts to their budgets.
+      const budgetStatus = (month: string): Effect.Effect<ReadonlyArray<BudgetStatus>, CobolError> =>
+        Effect.gen(function*() {
+          const all = yield* Ref.get(entries)
+          const csv = all
+            .flatMap((entry) =>
+              entry.postings.map(
+                (p) => `P,${p.accountId},${Amount.format(p.amount)},${entry.date.toISOString().slice(0, 10)}`
+              )
+            )
+            .join("\n")
+          const spentByAccount = new Map(
+            (yield* cobol.spendingFromCsv(csv, month)).map((s) => [s.accountId, s.balance])
+          )
+          const cats = yield* Ref.get(categories)
+          const allBudgets = yield* Ref.get(budgets)
+          return allBudgets.map((budget) => {
+            const category = cats.find((c) => c.id === budget.categoryId)
+            const spent = spentByAccount.get(category?.accountId ?? "") ?? Amount.zero
+            return {
+              budgetId: budget.id,
+              categoryId: budget.categoryId,
+              name: category?.name ?? "",
+              amount: budget.amount,
+              spent,
+              remaining: Amount.sum(budget.amount, Amount.negate(spent))
+            }
+          })
+        })
+
       // The financial overview: totals by account type and net worth are
       // computed by COBOL; per-category totals come from the balances.
       const summary = Effect.gen(function*() {
@@ -200,7 +262,7 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
-      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, balances, summary })
+      return Ledger.of({ createAccount, listAccounts, createCategory, listCategories, post, importCsv, listEntries, setBudget, listBudgets, budgetStatus, balances, summary })
     })
   ).pipe(Layer.provide(Cobol.layer))
 }

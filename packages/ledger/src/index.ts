@@ -1,5 +1,6 @@
 export * from "./Amount.ts"
 export * from "./Account.ts"
+export * from "./Budget.ts"
 export * from "./Category.ts"
 export * from "./Csv.ts"
 export * from "./Entry.ts"

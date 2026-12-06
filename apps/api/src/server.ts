@@ -1,4 +1,4 @@
-import { Account, Amount, Category, JournalEntry, Ledger, NewAccount, NewCategory, NewEntry, format as formatAmount } from "@dupl3/ledger"
+import { Account, Amount, Budget, BudgetStatus, Category, JournalEntry, Ledger, NewAccount, NewBudget, NewCategory, NewEntry, format as formatAmount } from "@dupl3/ledger"
 import { App, AppRoute } from "@dupl3/web"
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
@@ -55,6 +55,13 @@ const SummarySchema = Schema.Struct({
   }))
 })
 const summaryJson = HttpServerResponse.schemaJson(SummarySchema)
+const budgetJson = HttpServerResponse.schemaJson(Budget)
+const budgetsJson = HttpServerResponse.schemaJson(Schema.Array(Budget))
+const budgetStatusJson = HttpServerResponse.schemaJson(Schema.Array(BudgetStatus))
+const newBudgetBody = HttpServerRequest.schemaBodyJson(NewBudget)
+const monthParam = HttpRouter.schemaParams(Schema.Struct({
+  month: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}$/)))
+}))
 
 const csvCell = (value: string) =>
   /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
@@ -133,6 +140,28 @@ const LedgerApi = HttpRouter.addAll([
   HttpRouter.route("GET", "/api/summary", Effect.gen(function*() {
     const ledger = yield* Ledger
     return yield* summaryJson(yield* ledger.summary)
+  }).pipe(
+    Effect.catchTag("CobolError", (e) =>
+      Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
+  )),
+  HttpRouter.route("POST", "/api/budgets", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* budgetJson(yield* ledger.setBudget(yield* newBudgetBody))
+  }).pipe(
+    Effect.catchTags({
+      UnknownCategory: () => Effect.succeed(HttpServerResponse.empty({ status: 404 })),
+      InvalidBudget: (e) => Effect.succeed(HttpServerResponse.text(e.reason, { status: 422 }))
+    })
+  )),
+  HttpRouter.route("GET", "/api/budgets", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    return yield* budgetsJson(yield* ledger.listBudgets)
+  })),
+  HttpRouter.route("GET", "/api/budgets/status", Effect.gen(function*() {
+    const ledger = yield* Ledger
+    const { month } = yield* monthParam
+    const m = month ?? new Date().toISOString().slice(0, 7)
+    return yield* budgetStatusJson(yield* ledger.budgetStatus(m))
   }).pipe(
     Effect.catchTag("CobolError", (e) =>
       Effect.succeed(HttpServerResponse.text(e.reason, { status: 500 })))
