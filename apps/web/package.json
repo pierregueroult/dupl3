@@ -12,7 +12,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@dupl3/domain": "workspace:*",
     "effect": "^4.2.0"
   },
   "devDependencies": {

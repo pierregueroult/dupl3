@@ -4,11 +4,10 @@ Monorepo Bun + Effect 4.2 (workspaces: `packages/*`, `apps/*`).
 
 ## Architecture (full-stack Effect UI)
 
-- `packages/domain` (`@dupl3/domain`) — shared schemas (`Note`), typed errors, and the `Notes` service with two implementations: `layerHttp` (client, calls `/api` through an `HttpClient`) and `layerMemory` (server store).
 - `apps/web` (`@dupl3/web`) — Effect UI app (`effect/ui`, `effect/ui/html`): `App` root + routes (`src/routes.ts`), pages under `src/pages/`, entry `src/main.ts` (hydrates SSR pages via `#state`, mounts plain pages in dev). Vite dev server on 5173 proxies `/api` to the API; `vite build` emits `dist/client.js`.
-- `apps/api` (`@dupl3/api`) — Bun server (`@effect/platform-bun` `BunHttpServer`, `effect/http` `HttpRouter`): JSON CRUD under `/api/notes`, server-rendered pages via `layerHttp(App, …)` from `effect/ui/html/HtmlServerHttp`, and the built client bundle from `apps/web/dist`.
+- `apps/api` (`@dupl3/api`) — Bun server (`@effect/platform-bun` `BunHttpServer`, `effect/http` `HttpRouter`): JSON API under `/api` (currently just `GET /api/ping`), server-rendered pages via `layerHttp(App, …)` from `effect/ui/html/HtmlServerHttp`, and the built client bundle from `apps/web/dist`.
 
-Pattern: Components are Elm-style (`model` / `message` / `update` / `view`); I/O goes in `Command.Service` / `Query.Service` (see `apps/web/src/pages/NotesIndex.ts`); components provide their own domain Layers with `Component.provide`; entry modules provide only platform Layers (`FetchHttpClient`, `BrowserRouter.layer`).
+Pattern: Components are Elm-style (`model` / `message` / `update` / `view`); I/O goes in `Command.Service` / `Query.Service` (see `apps/web/src/pages/Home.ts`); components provide their own domain Layers with `Component.provide`; entry modules provide only platform Layers (`FetchHttpClient`, `BrowserRouter.layer`). When a real shared domain appears, put its schemas + service (with `layerHttp` client and a server implementation) in a `packages/` workspace.
 
 ## Commands
 

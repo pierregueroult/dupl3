@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { Head, Router, UiSchema } from "effect/ui"
 import { Html, HtmlHead } from "effect/ui/html"
-import { NotesIndex } from "./pages/NotesIndex.ts"
+import { Home } from "./pages/Home.ts"
 import { AppRoute } from "./routes.ts"
 
 export const AppMessage = UiSchema.TaggedEnum({
@@ -40,7 +40,7 @@ export const App = Html.component({
         // `match` is exhaustive. Key each page by its path, so a new path
         // mounts a fresh page instead of reusing the old state.
         AppRoute.match(route, {
-          Index: (r) => NotesIndex(h, { key: AppRoute.printPath(r) }),
+          Index: (r) => Home(h, { key: AppRoute.printPath(r) }),
           NotFound: () => h.section(h.h1("Page not found"))
         })
       )

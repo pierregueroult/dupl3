@@ -1,4 +1,3 @@
-import { Note, NewNote, Notes } from "@dupl3/domain"
 import { App, AppRoute } from "@dupl3/web"
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun"
 import { Effect, Layer, Path, Schema } from "effect"
@@ -7,7 +6,6 @@ import {
   HttpClient,
   HttpClientRequest,
   HttpRouter,
-  HttpServerRequest,
   HttpServerResponse
 } from "effect/http"
 import { HtmlServer } from "effect/ui/html"
@@ -19,66 +17,12 @@ const port = Number(process.env.PORT ?? 3000)
 
 // --- JSON API ---------------------------------------------------------------
 
-const notesJson = HttpServerResponse.schemaJson(Schema.Array(Note))
-const noteJson = HttpServerResponse.schemaJson(Note)
-const noteId = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
-const newNoteBody = HttpServerRequest.schemaBodyJson(NewNote)
+const Pong = Schema.Struct({ message: Schema.String })
+const pongJson = HttpServerResponse.schemaJson(Pong)
 
-// The server holds the notes itself (in memory). The browser's
-// `Notes.layerHttp` is a client of these routes.
-//
-// A handler can fail. The router answers a `SchemaError` with 400 and any
-// other failure with 500. Only the domain errors are mapped to a response.
-const NotesApi = HttpRouter.addAll([
-  HttpRouter.route(
-    "GET",
-    "/api/notes",
-    Effect.gen(function*() {
-      const notes = yield* Notes
-      return yield* notesJson(yield* notes.list)
-    })
-  ),
-  HttpRouter.route(
-    "GET",
-    "/api/notes/:id",
-    Effect.gen(function*() {
-      const notes = yield* Notes
-      const { id } = yield* noteId
-      return yield* noteJson(yield* notes.get(id))
-    }).pipe(
-      Effect.catchTag(
-        "NoteNotFound",
-        () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
-      )
-    )
-  ),
-  HttpRouter.route(
-    "POST",
-    "/api/notes",
-    Effect.gen(function*() {
-      const notes = yield* Notes
-      const input = yield* newNoteBody
-      return yield* noteJson(yield* notes.create(input))
-    })
-  ),
-  HttpRouter.route(
-    "DELETE",
-    "/api/notes/:id",
-    Effect.gen(function*() {
-      const notes = yield* Notes
-      const { id } = yield* noteId
-      yield* notes.remove(id)
-      return HttpServerResponse.empty({ status: 204 })
-    }).pipe(
-      Effect.catchTag(
-        "NoteNotFound",
-        () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))
-      )
-    )
-  )
-]).pipe(
-  HttpRouter.provideRequest(Notes.layerMemory)
-)
+const PingApi = HttpRouter.addAll([
+  HttpRouter.route("GET", "/api/ping", pongJson({ message: "pong" }))
+])
 
 // --- Static client bundle (production) --------------------------------------
 
@@ -146,7 +90,7 @@ const Pages = layerHttp(App, {
 
 // `layerHttp` adds a `GET *` route, and the router prefers the API's and the
 // static files' more specific paths.
-const Main = HttpRouter.serve(Layer.mergeAll(NotesApi, Static, Pages)).pipe(
+const Main = HttpRouter.serve(Layer.mergeAll(PingApi, Static, Pages)).pipe(
   Layer.provide(BunHttpServer.layer({ hostname: "0.0.0.0", port }))
 )
 

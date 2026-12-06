@@ -14,7 +14,6 @@
       "name": "@dupl3/api",
       "version": "0.0.0",
       "dependencies": {
-        "@dupl3/domain": "workspace:*",
         "@dupl3/web": "workspace:*",
         "@effect/platform-bun": "latest",
         "effect": "^4.2.0",
@@ -24,7 +23,6 @@
       "name": "@dupl3/web",
       "version": "0.0.0",
       "dependencies": {
-        "@dupl3/domain": "workspace:*",
         "effect": "^4.2.0",
       },
       "devDependencies": {
@@ -38,20 +36,11 @@
         "effect": "latest",
       },
     },
-    "packages/domain": {
-      "name": "@dupl3/domain",
-      "version": "0.0.0",
-      "dependencies": {
-        "effect": "^4.2.0",
-      },
-    },
   },
   "packages": {
     "@dupl3/api": ["@dupl3/api@workspace:apps/api"],
 
     "@dupl3/core": ["@dupl3/core@workspace:packages/core"],
-
-    "@dupl3/domain": ["@dupl3/domain@workspace:packages/domain"],
 
     "@dupl3/web": ["@dupl3/web@workspace:apps/web"],
 
