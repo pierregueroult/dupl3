@@ -5,6 +5,7 @@ import { Component, UiSchema, type View } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { type AccountLine, type CashPoint, accountGroups, cashAhead, loanView, spendingRows, upcoming } from "../dashboardData.ts"
 import { formatMoney, minus, toNumber, total } from "../money.ts"
+import { counted } from "../plural.ts"
 import {
   LoadBudgets,
   LoadForecast,
@@ -112,7 +113,7 @@ const DashboardDef = Html.component({
         return stat(
           "Cash",
           money(total(held.map((l) => l.amount))),
-          held.length === 1 ? "On 1 bank account" : `On ${held.length} bank accounts`
+          `On ${counted(held.length, "bank account")}`
         )
       }
     })

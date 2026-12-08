@@ -3,11 +3,13 @@ import {
   Budget,
   Category,
   EntryStatus,
+  ImportPreview,
+  ImportedStatement,
   JournalEntry,
   Loan,
   NewEntry,
-  PostedEntries,
   RecurringPayment,
+  StatementFormat,
   format as formatAmount
 } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
@@ -19,7 +21,9 @@ const entryJson = HttpServerResponse.schemaJson(JournalEntry)
 const importBody = HttpServerRequest.schemaBodyJson(Schema.Struct({
   accountId: Schema.String,
   // A bank statement, not a database dump.
-  csv: Schema.String.check(Schema.isMaxLength(5_000_000))
+  csv: Schema.String.check(Schema.isMaxLength(5_000_000)),
+  // Detected from the file when omitted.
+  format: Schema.optional(StatementFormat)
 }))
 
 // A text cell a spreadsheet would run as a formula (=, +, -, @) is prefixed
@@ -84,7 +88,13 @@ export const EntryRoutes = HttpRouter.addAll([
   HttpRouter.route("POST", "/api/import", Effect.gen(function*() {
     const ledger = yield* currentLedger
     const body = yield* importBody
-    return yield* HttpServerResponse.schemaJson(PostedEntries)(yield* ledger.importCsv(body))
+    return yield* HttpServerResponse.schemaJson(ImportedStatement)(yield* ledger.importCsv(body))
+  })),
+  // What the import would do, nothing written: the format used and the rows.
+  HttpRouter.route("POST", "/api/import/preview", Effect.gen(function*() {
+    const ledger = yield* currentLedger
+    const body = yield* importBody
+    return yield* HttpServerResponse.schemaJson(ImportPreview)(yield* ledger.previewImport(body))
   })),
   HttpRouter.route("GET", "/api/export/entries.csv", Effect.gen(function*() {
     const ledger = yield* currentLedger

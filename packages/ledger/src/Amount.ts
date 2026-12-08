@@ -37,6 +37,8 @@ export const sumAll = (amounts: Iterable<Amount>): Amount => BigDecimal.sumAll(a
 
 export const negate = (a: Amount): Amount => BigDecimal.negate(a)
 
+export const abs = (a: Amount): Amount => BigDecimal.abs(a)
+
 export const isZero = (a: Amount): boolean => BigDecimal.isZero(a)
 
 export const equals = (a: Amount, b: Amount): boolean => BigDecimal.equals(a, b)

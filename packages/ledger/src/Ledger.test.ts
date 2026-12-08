@@ -754,3 +754,60 @@ test("trial balance: debits equal credits, per account and in total (COBOL)", as
     expect(trial.lines.length).toBe((yield* ledger.listAccounts).length)
   }))
 })
+
+const frenchStatement = (rows: ReadonlyArray<string>) => ["Date;Libellé;Débit;Crédit", ...rows].join("\n")
+
+test("import: re-importing an overlapping statement posts only the new rows", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const november = frenchStatement([
+      "03/11/2026;CB MARCHE;12,50;",
+      "03/11/2026;CB MARCHE;12,50;",
+      "04/11/2026;VIR PAIE;;2 500,00"
+    ])
+    const first = yield* ledger.importCsv({ accountId: checking.id, csv: november })
+    expect([first.count, first.skipped]).toEqual([3, 0])
+    const overlapping = frenchStatement([
+      "03/11/2026;CB MARCHE;12,50;",
+      "03/11/2026;CB MARCHE;12,50;",
+      "04/11/2026;VIR PAIE;;2 500,00",
+      "05/11/2026;CB BOULANGERIE;3,20;"
+    ])
+    const preview = yield* ledger.previewImport({ accountId: checking.id, csv: overlapping })
+    expect([preview.total, preview.alreadyImported]).toEqual([4, 3])
+    expect(preview.rows.map((r) => r.alreadyImported)).toEqual([true, true, true, false])
+    const second = yield* ledger.importCsv({ accountId: checking.id, csv: overlapping })
+    expect([second.count, second.skipped]).toEqual([1, 3])
+    const balance = (yield* ledger.balances).find((b) => b.accountId === checking.id)!
+    expect(Amount.format(balance.balance)).toBe("2471.8")
+  }))
+})
+
+test("import: the same statement imported twice at once posts every row once", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const csv = frenchStatement(["03/11/2026;CB MARCHE;12,50;", "04/11/2026;VIR PAIE;;2 500,00"])
+    const results = yield* Effect.all(
+      [ledger.importCsv({ accountId: checking.id, csv }), ledger.importCsv({ accountId: checking.id, csv })],
+      { concurrency: 2 }
+    )
+    expect(results.reduce((n, r) => n + r.count, 0)).toBe(2)
+    expect((yield* ledger.listEntries).length).toBe(2)
+  }))
+})
+
+test("import: an explicit format overrides the detected one", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const csv = "when;what;how much\n03/11/2026;Marché;-12,5"
+    const preview = yield* ledger.previewImport({ accountId: checking.id, csv })
+    const result = yield* ledger.importCsv({
+      accountId: checking.id,
+      csv,
+      format: { ...preview.format, descriptionColumn: 1, amountColumn: 2 }
+    })
+    expect(result.entries.map((e) => e.description)).toEqual(["Marché"])
+    const unreadable = yield* Effect.flip(ledger.previewImport({ accountId: checking.id, csv: "a;b\nc;d" }))
+    expect(unreadable._tag).toBe("CsvImportError")
+  }))
+})

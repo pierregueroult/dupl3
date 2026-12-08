@@ -46,6 +46,8 @@ export interface LedgerRepository {
   readonly listEntries: Effect.Effect<ReadonlyArray<EntryStatus>>
   readonly findEntry: (entryId: string) => Effect.Effect<EntryStatus | undefined>
   readonly findByIdempotencyKey: (key: string) => Effect.Effect<JournalEntry | undefined>
+  // The given idempotency keys that an entry already holds.
+  readonly findTakenKeys: (keys: ReadonlyArray<string>) => Effect.Effect<ReadonlySet<string>>
   readonly findReversalOf: (entryId: string) => Effect.Effect<JournalEntry | undefined>
   // All or nothing; returns, for each entry, the entry actually stored.
   readonly insertEntries: (

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { Amount } from "./Amount.ts"
 import { JournalEntry } from "./Entry.ts"
+import { StatementFormat } from "./Statement.ts"
 
 // Read models computed by the ledger. They are schemas so the API encodes
 // them and the web client decodes them from one single definition.
@@ -59,6 +60,38 @@ export const PostedEntries = Schema.Struct({
   entries: Schema.Array(JournalEntry)
 })
 export type PostedEntries = typeof PostedEntries.Type
+
+// An imported statement: the entries created, and the rows already imported
+// before (same account, day, amount and label), which were skipped.
+export const ImportedStatement = Schema.Struct({
+  ...PostedEntries.fields,
+  skipped: Schema.Int
+})
+export type ImportedStatement = typeof ImportedStatement.Type
+
+// What an import would do, before anything is written.
+export const ImportPreviewRow = Schema.Struct({
+  line: Schema.Int,
+  date: Schema.DateFromString,
+  description: Schema.String,
+  amount: Amount,
+  category: Schema.String,
+  alreadyImported: Schema.Boolean
+})
+export type ImportPreviewRow = typeof ImportPreviewRow.Type
+
+export const IMPORT_PREVIEW_ROWS = 50
+
+export const ImportPreview = Schema.Struct({
+  format: StatementFormat,
+  // One name per column of the file, for choosing the columns.
+  columns: Schema.Array(Schema.String),
+  // The first IMPORT_PREVIEW_ROWS rows; the counts cover the whole file.
+  rows: Schema.Array(ImportPreviewRow),
+  total: Schema.Int,
+  alreadyImported: Schema.Int
+})
+export type ImportPreview = typeof ImportPreview.Type
 
 // Trial balance (balance de vérification): debits and credits per account and
 // in total. A sound ledger has equal total debits and credits.

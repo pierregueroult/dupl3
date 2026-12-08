@@ -1,11 +1,21 @@
-import { type Amount, isNegative, isPositive } from "@dupl3/ledger"
+import { type Amount, ImportPreview, type StatementFormat as Format, StatementFormat, isNegative, isPositive } from "@dupl3/ledger"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema, type View } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { DoExportCsv, DoExportJson, DoImportCsv, DoPostEntry, DoReverse, DoSetReconciled } from "../commands.ts"
+import {
+  DoExportCsv,
+  DoExportJson,
+  DoImportStatement,
+  DoPostEntry,
+  DoPreviewImport,
+  DoReadStatement,
+  DoReverse,
+  DoSetReconciled
+} from "../commands.ts"
 import { buildPostings } from "../entryForm.ts"
 import { formatMoney, total } from "../money.ts"
+import { counted } from "../plural.ts"
 import { LoadCategories, LoadEntries, LoadOverview } from "../queries.ts"
 import { ui } from "../ui.ts"
 
@@ -22,6 +32,15 @@ const TransactionsMessage = UiSchema.TaggedEnum({
   SetReconciled: { entryId: Schema.String, reconciled: Schema.Boolean },
   ChoseCsvFile: { file: Schema.instanceOf(File) },
   UpdatedImportAccount: { value: Schema.String },
+  ReadStatement: { name: Schema.String, text: Schema.String },
+  LoadedPreview: { preview: ImportPreview, run: Schema.Number },
+  FailedPreview: { reason: Schema.String, run: Schema.Number },
+  ChangedImportFormat: { format: StatementFormat },
+  ConfirmedImport: {},
+  CancelledImport: {},
+  FailedImport: { reason: Schema.String },
+  Imported: { notice: Schema.String },
+  PostedEntry: { notice: Schema.String },
   ExportedCsv: {},
   ExportedJson: {},
   SucceededAction: { notice: Schema.String },
@@ -47,8 +66,21 @@ const TransactionsModel = Schema.Struct({
   entryCategoryId: Schema.String,
   // One key per filled-in form: submitting it twice posts one entry.
   entryKey: Schema.String,
-  importAccountId: Schema.String
+  importAccountId: Schema.String,
+  // The statement being imported: its text, and the preview of the import
+  // with the format it was read with.
+  importFileName: Schema.String,
+  importCsv: Schema.String,
+  importPreview: Schema.NullOr(ImportPreview),
+  // The format last chosen, which the preview may not have accepted yet, and
+  // why the statement could not be read with it.
+  importFormat: Schema.NullOr(StatementFormat),
+  importError: Schema.NullOr(Schema.String),
+  // The last preview asked for: answers to earlier ones are dropped.
+  importRun: Schema.Number
 })
+
+const clearedImport = { importFileName: "", importCsv: "", importPreview: null, importFormat: null, importError: null } as const
 
 const TransactionsDef = Html.component({
   name: "Transactions",
@@ -80,7 +112,13 @@ const TransactionsDef = Html.component({
     entryOtherAccountId: "",
     entryCategoryId: "",
     entryKey: crypto.randomUUID(),
-    importAccountId: ""
+    importAccountId: "",
+    importFileName: "",
+    importCsv: "",
+    importPreview: null,
+    importFormat: null,
+    importError: null,
+    importRun: 0
   }),
   update: {
     UpdatedEntryDate: ($, { value }) => $.evolve({ entryDate: value }),
@@ -112,11 +150,45 @@ const TransactionsDef = Html.component({
     },
     ReversedEntry: ($, { entryId }) => $.run(DoReverse.make({ entryId })),
     SetReconciled: ($, { entryId, reconciled }) => $.run(DoSetReconciled.make({ entryId, reconciled })),
-    ChoseCsvFile: ($, { file }) => $.run(DoImportCsv.make({ accountId: $.model.importAccountId, file })),
-    UpdatedImportAccount: ($, { value }) => $.evolve({ importAccountId: value }),
+    ChoseCsvFile: ($, { file }) =>
+      $.evolve({ ...clearedImport, importRun: $.model.importRun + 1 }).run(DoReadStatement.make({ file })),
+    ReadStatement: ($, { name, text }) => {
+      const next = $.evolve({ importFileName: name, importCsv: text })
+      return $.model.importAccountId === ""
+        ? next
+        : next.evolve({ importRun: $.model.importRun + 1 }).run(
+          DoPreviewImport.make({ accountId: $.model.importAccountId, csv: text, run: $.model.importRun + 1 })
+        )
+    },
+    UpdatedImportAccount: ($, { value }) => {
+      const next = $.evolve({ importAccountId: value })
+      return $.model.importCsv === ""
+        ? next
+        : next.evolve({ importRun: $.model.importRun + 1 }).run(DoPreviewImport.make({
+          accountId: value,
+          csv: $.model.importCsv,
+          format: $.model.importFormat ?? undefined,
+          run: $.model.importRun + 1
+        }))
+    },
+    LoadedPreview: ($, { preview, run }) =>
+      run === $.model.importRun ? $.evolve({ importPreview: preview, importFormat: preview.format, importError: null }) : $,
+    FailedPreview: ($, { reason, run }) => (run === $.model.importRun ? $.evolve({ importError: reason }) : $),
+    ChangedImportFormat: ($, { format }) =>
+      $.evolve({ importFormat: format, importError: null, importRun: $.model.importRun + 1 }).run(
+        DoPreviewImport.make({ accountId: $.model.importAccountId, csv: $.model.importCsv, format, run: $.model.importRun + 1 })
+      ),
+    ConfirmedImport: ($) =>
+      $.run(DoImportStatement.make({
+        accountId: $.model.importAccountId,
+        csv: $.model.importCsv,
+        format: $.model.importPreview?.format
+      })),
+    CancelledImport: ($) => $.evolve({ ...clearedImport, importRun: $.model.importRun + 1 }),
+    FailedImport: ($, { reason }) => $.evolve({ importError: reason }),
     ExportedCsv: ($) => $.run(DoExportCsv.make({})),
     ExportedJson: ($) => $.run(DoExportJson.make({})),
-    SucceededAction: ($, { notice }) =>
+    PostedEntry: ($, { notice }) =>
       $.evolve({
         notice,
         refresh: $.model.refresh + 1,
@@ -124,6 +196,10 @@ const TransactionsDef = Html.component({
         entryAmount: "",
         entryKey: crypto.randomUUID()
       }),
+    // An import that succeeded is done: its preview goes away.
+    Imported: ($, { notice }) =>
+      $.evolve({ ...clearedImport, notice, refresh: $.model.refresh + 1 }),
+    SucceededAction: ($, { notice }) => $.evolve({ notice, refresh: $.model.refresh + 1 }),
     FailedAction: ($, { reason }) => $.evolve({ notice: `Error: ${reason}` })
   },
   view: (h, model) => {
@@ -150,6 +226,123 @@ const TransactionsDef = Html.component({
           h.option.attr("value", "").attr("disabled", "true").children("Choose an account"),
           ...moneyAccounts.map((a) => h.option.attr("value", a.id).children(a.name))
         )
+    // ---- Statement preview: the format read, adjustable, and the rows ----
+    const importPreview = (preview: ImportPreview) => {
+      const format = model.importFormat ?? preview.format
+      // The rows shown were read with another format until the preview answers.
+      const current = model.importError === null && !h.isRunning(DoPreviewImport)
+      const change = (patch: Partial<Format>) => TransactionsMessage.ChangedImportFormat({ format: { ...format, ...patch } })
+      const columnOptions = preview.columns.map((name, i) => ({ value: String(i), label: name }))
+      const formatSelect = (
+        label: string,
+        value: string,
+        options: ReadonlyArray<{ readonly value: string; readonly label: string }>,
+        onChange: (value: string) => typeof TransactionsMessage.Type
+      ) =>
+        field(
+          label,
+          h.select.class(ui.field).value(value).on("change", ({ value }) => onChange(value)).children(
+            ...options.map((o) => h.option.attr("value", o.value).children(o.label))
+          )
+        )
+      const optionalColumn = (value: number | undefined) => (value === undefined ? "" : String(value))
+      const toColumn = (value: string) => (value === "" ? undefined : Number(value))
+      const fresh = preview.total - preview.alreadyImported
+      return h.section.class(ui.panel).children(
+        h.header.class("flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between").children(
+          h.div.class("flex flex-col gap-0.5").children(
+            h.h2.class(ui.panelTitle).children(`Import ${model.importFileName}`),
+            h.p.class(ui.panelNote).children(
+              `${preview.total} rows read`,
+              preview.alreadyImported > 0 && `, ${preview.alreadyImported} already imported`,
+              ". Check the columns below, then import."
+            )
+          ),
+          h.div.class("flex gap-2").children(
+            h.button.class(ui.secondaryButton).attr("type", "button").on("click", TransactionsMessage.CancelledImport()).children("Cancel"),
+            h.button
+              .class(ui.primaryButton)
+              .attr("type", "button")
+              .disabled(!current || fresh === 0 || h.isRunning(DoImportStatement))
+              .on("click", TransactionsMessage.ConfirmedImport())
+              .children(fresh === 0 ? "Nothing new to import" : `Import ${counted(fresh, "transaction")}`)
+          )
+        ),
+        h.div.class("grid grid-cols-2 gap-4 sm:grid-cols-4").children(
+          formatSelect("Date column", String(format.dateColumn), columnOptions, (v) => change({ dateColumn: Number(v) })),
+          formatSelect("Description column", String(format.descriptionColumn), columnOptions, (v) => change({ descriptionColumn: Number(v) })),
+          formatSelect(
+            format.creditColumn === undefined ? "Amount column" : "Money out column",
+            String(format.amountColumn),
+            columnOptions,
+            (v) => change({ amountColumn: Number(v) })
+          ),
+          formatSelect(
+            "Money in column",
+            optionalColumn(format.creditColumn),
+            [{ value: "", label: "None: one signed amount" }, ...columnOptions],
+            (v) => change({ creditColumn: toColumn(v) })
+          ),
+          formatSelect(
+            "Category column",
+            optionalColumn(format.categoryColumn),
+            [{ value: "", label: "None" }, ...columnOptions],
+            (v) => change({ categoryColumn: toColumn(v) })
+          ),
+          formatSelect(
+            "Dates",
+            format.dateFormat,
+            [{ value: "DD/MM/YYYY", label: "31/12/2026" }, { value: "YYYY-MM-DD", label: "2026-12-31" }],
+            (v) => change({ dateFormat: v === "YYYY-MM-DD" ? "YYYY-MM-DD" : "DD/MM/YYYY" })
+          ),
+          formatSelect(
+            "Decimals",
+            format.decimalSeparator,
+            [{ value: ",", label: "1 234,56" }, { value: ".", label: "1,234.56" }],
+            (v) => change({ decimalSeparator: v === "," ? "," : "." })
+          ),
+          formatSelect(
+            "Separator",
+            format.delimiter,
+            [{ value: ";", label: "Semicolon" }, { value: ",", label: "Comma" }, { value: "\t", label: "Tab" }],
+            (v) => change({ delimiter: v === ";" ? ";" : v === "\t" ? "\t" : "," })
+          )
+        ),
+        model.importError !== null &&
+          h.p.class(ui.errorNotice).attr("role", "alert").children(
+            `This statement cannot be read with these settings: ${model.importError}`
+          ),
+        model.importError === null && h.div.class("-mx-5 overflow-x-auto").children(
+          h.table.class(ui.table).children(
+            h.thead(h.tr(
+              h.th.class(ui.headCell, "pl-5").attr("scope", "col").children("Date"),
+              h.th.class(ui.headCell).attr("scope", "col").children("Description"),
+              h.th.class(ui.headCell).attr("scope", "col").children("Category"),
+              h.th.class(ui.headNum).attr("scope", "col").children("Amount"),
+              h.th.class(ui.headCell, "pr-5").attr("scope", "col").children("Status")
+            )),
+            h.tbody(preview.rows.map((row) =>
+              h.tr.key(String(row.line)).class(row.alreadyImported && "text-subtle").children(
+                h.td.class(ui.cell, "whitespace-nowrap pl-5 tabular-nums", row.alreadyImported ? "text-subtle" : "text-muted").children(
+                  row.date.toISOString().slice(0, 10)
+                ),
+                h.td.class(ui.cell, row.alreadyImported && "text-subtle").children(row.description),
+                h.td.class(ui.cell, "text-muted").children(row.category),
+                h.td.class(ui.numCell, "whitespace-nowrap", row.alreadyImported ? "text-subtle" : isNegative(row.amount) ? "text-ink" : "text-gain").children(
+                  `${formatMoney(row.amount)} €`
+                ),
+                h.td.class(ui.cell, "pr-5 text-xs", row.alreadyImported ? "text-subtle" : "text-gain").children(
+                  row.alreadyImported ? "Already imported" : "New"
+                )
+              )
+            ))
+          )
+        ),
+        model.importError === null && preview.total > preview.rows.length &&
+          h.p.class(ui.panelNote).children(`First ${preview.rows.length} of ${preview.total} rows shown.`)
+      )
+    }
+
     return h.div.class(ui.page).children(
       h.header.class("flex flex-col gap-1").children(
         h.h1.class(ui.pageTitle).children("Transactions"),
@@ -232,7 +425,7 @@ const TransactionsDef = Html.component({
         h.section.class(ui.panel).children(
           h.header.class("flex flex-col gap-0.5").children(
             h.h2.class(ui.panelTitle).children("Import a bank statement"),
-            h.p.class(ui.panelNote).children("CSV with the columns date, description, amount and an optional category.")
+            h.p.class(ui.panelNote).children("A CSV export from your bank. Rows imported before are recognized and skipped.")
           ),
           h.form.class("flex flex-col gap-4").children(
             field("Into account", accountOptions(model.importAccountId, (value) => TransactionsMessage.UpdatedImportAccount({ value }))),
@@ -244,11 +437,15 @@ const TransactionsDef = Html.component({
                   "file:mr-3 file:h-9 file:rounded-md file:border file:border-line-strong file:bg-surface file:px-3 file:text-sm file:font-medium file:text-ink hover:file:bg-sunken"
                 )
                 .attr("type", "file")
-                .attr("accept", ".csv,text/csv")
+                .attr("accept", ".csv,.txt,text/csv")
                 .value("")
                 .on("change", ({ files }) =>
                   files.length > 0 && files[0] !== undefined ? TransactionsMessage.ChoseCsvFile({ file: files[0] }) : undefined)
-            )
+            ),
+            model.importCsv !== "" && model.importAccountId === "" &&
+              h.p.class(ui.panelNote).children(`Choose the account ${model.importFileName} belongs to.`),
+            model.importPreview === null && model.importError !== null &&
+              h.p.class(ui.errorNotice).attr("role", "alert").children(model.importError)
           ),
           h.div.class("flex flex-col gap-2 border-t border-line pt-4").children(
             h.p.class(ui.panelNote).children("Export"),
@@ -269,6 +466,7 @@ const TransactionsDef = Html.component({
           )
         )
       ),
+      model.importPreview !== null && importPreview(model.importPreview),
       h.section.class(ui.panel).children(
         h.h2.class(ui.panelTitle).children("Journal"),
         AsyncResult.match(h.queries.entries, {
@@ -346,7 +544,9 @@ export const TransactionsPage = Component.provide(TransactionsDef, [
   DoPostEntry.layer,
   DoReverse.layer,
   DoSetReconciled.layer,
-  DoImportCsv.layer,
+  DoReadStatement.layer,
+  DoPreviewImport.layer,
+  DoImportStatement.layer,
   DoExportCsv.layer,
   DoExportJson.layer
 ])

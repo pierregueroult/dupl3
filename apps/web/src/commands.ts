@@ -1,8 +1,9 @@
-import { AccountType, Currency, JournalEntry, PostedEntries } from "@dupl3/ledger"
+import { AccountType, Currency, ImportPreview, ImportedStatement, JournalEntry, StatementFormat } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { Command, UiSchema } from "effect/ui"
 import { HtmlFiles } from "effect/ui/html"
 import { ApiFailure, makeApi } from "./api.ts"
+import { counted } from "./plural.ts"
 
 // Every write command of every page answers with one of these messages; each
 // page shows the notice and bumps its refresh nonce on success.
@@ -43,6 +44,13 @@ export class DoCreateAccount extends Command.Service<DoCreateAccount>()("app/DoC
 
 const PostingInput = Schema.Struct({ accountId: Schema.String, amount: Schema.String })
 
+// Posting an entry answers its own message: only then is the entry form
+// cleared, not after any other action of the page.
+export const EntryMessage = UiSchema.TaggedEnum({
+  PostedEntry: { notice: Schema.String },
+  FailedAction: { reason: Schema.String }
+})
+
 export class DoPostEntry extends Command.Service<DoPostEntry>()("app/DoPostEntry", {
   args: {
     date: Schema.String,
@@ -51,7 +59,7 @@ export class DoPostEntry extends Command.Service<DoPostEntry>()("app/DoPostEntry
     postings: Schema.Array(PostingInput),
     idempotencyKey: Schema.String
   },
-  success: MutationMessage
+  success: EntryMessage
 }) {
   static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
     (args: {
@@ -60,19 +68,81 @@ export class DoPostEntry extends Command.Service<DoPostEntry>()("app/DoPostEntry
       categoryId?: string | undefined
       postings: ReadonlyArray<{ accountId: string; amount: string }>
       idempotencyKey: string
-    }) => toMessage(api.post("/entries", JournalEntry, args), () => `Entry "${args.description}" posted.`)))
+    }) =>
+      Effect.match(api.post("/entries", JournalEntry, args), {
+        onSuccess: () => EntryMessage.PostedEntry({ notice: `Entry "${args.description}" recorded.` }),
+        onFailure: (error) => EntryMessage.FailedAction({ reason: reasonOf(error) })
+      })))
 }
 
-export class DoImportCsv extends Command.Service<DoImportCsv>()("app/DoImportCsv", {
-  args: { accountId: Schema.String, file: Schema.instanceOf(File) },
-  success: MutationMessage
+// The statement import runs in steps: read the file, preview it (with the
+// detected or a chosen format), then import it.
+export const ImportMessage = UiSchema.TaggedEnum({
+  ReadStatement: { name: Schema.String, text: Schema.String },
+  // Each preview carries the run it answers, so the page drops stale ones.
+  LoadedPreview: { preview: ImportPreview, run: Schema.Number },
+  FailedPreview: { reason: Schema.String, run: Schema.Number },
+  FailedImport: { reason: Schema.String },
+  Imported: { notice: Schema.String }
+})
+
+const importFailure = (error: unknown) => ImportMessage.FailedImport({ reason: reasonOf(error) })
+
+export class DoReadStatement extends Command.Service<DoReadStatement>()("app/DoReadStatement", {
+  args: { file: Schema.instanceOf(File) },
+  success: ImportMessage,
+  mode: "switch"
 }) {
-  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
-    ({ accountId, file }: { accountId: string; file: File }) =>
-      toMessage(
-        Effect.flatMap(HtmlFiles.readAsText(file), (csv) => api.post("/import", PostedEntries, { accountId, csv })),
-        (result) => `Imported ${result.count} entries from ${file.name}.`
-      )))
+  static readonly layer = this.toLayer(Effect.succeed(({ file }: { file: File }) =>
+    Effect.match(HtmlFiles.readAsText(file), {
+      onSuccess: (text) => ImportMessage.ReadStatement({ name: file.name, text }),
+      onFailure: () => ImportMessage.FailedImport({ reason: `${file.name} could not be read.` })
+    })))
+}
+
+const StatementArgs = {
+  accountId: Schema.String,
+  csv: Schema.String,
+  format: Schema.optional(StatementFormat)
+}
+
+interface StatementArgs {
+  readonly accountId: string
+  readonly csv: string
+  readonly format?: StatementFormat | undefined
+}
+
+interface PreviewArgs extends StatementArgs {
+  readonly run: number
+}
+
+// A new preview cuts the one still running.
+export class DoPreviewImport extends Command.Service<DoPreviewImport>()("app/DoPreviewImport", {
+  args: { ...StatementArgs, run: Schema.Number },
+  success: ImportMessage,
+  mode: "switch"
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) => ({ run, ...statement }: PreviewArgs) =>
+    Effect.match(api.post("/import/preview", ImportPreview, statement), {
+      onSuccess: (preview) => ImportMessage.LoadedPreview({ preview, run }),
+      onFailure: (error) => ImportMessage.FailedPreview({ reason: reasonOf(error), run })
+    })))
+}
+
+export class DoImportStatement extends Command.Service<DoImportStatement>()("app/DoImportStatement", {
+  args: StatementArgs,
+  success: ImportMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) => (args: StatementArgs) =>
+    Effect.match(api.post("/import", ImportedStatement, args), {
+      onSuccess: (result) =>
+        ImportMessage.Imported({
+          notice: result.skipped === 0
+            ? `Imported ${counted(result.count, "transaction")}.`
+            : `Imported ${counted(result.count, "transaction")}; ${result.skipped} already imported skipped.`
+        }),
+      onFailure: importFailure
+    })))
 }
 
 export class DoReverse extends Command.Service<DoReverse>()("app/DoReverse", {

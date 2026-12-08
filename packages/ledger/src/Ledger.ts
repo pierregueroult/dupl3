@@ -4,7 +4,6 @@ import * as Amount from "./Amount.ts"
 import { Budget, BudgetStatus, InvalidBudget, NewBudget, UnknownBudget } from "./Budget.ts"
 import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
 import { Cobol, CobolError } from "./Cobol.ts"
-import { CsvImportError, parseImportEntries } from "./Csv.ts"
 import { formatIsoDay } from "./Day.ts"
 import { EntryStatus, InvalidEntry, JournalEntry, NewEntry, UnbalancedEntry, UnknownEntry } from "./Entry.ts"
 import type { LedgerRepository, PostingRecord } from "./LedgerRepository.ts"
@@ -19,16 +18,44 @@ import {
   nextOccurrence,
   occurrenceKey
 } from "./Recurring.ts"
-import type {
-  AccountBalance,
-  AccountForecast,
-  CategoryTotal,
-  LedgerSummary,
-  PostedEntries,
-  ReconciliationStatus,
-  TrialBalance
+import {
+  CsvImportError,
+  type StatementFormat,
+  type StatementRow,
+  UnreadableStatement,
+  detectFormat,
+  readStatement,
+  rowKeys
+} from "./Statement.ts"
+import {
+  type AccountBalance,
+  type AccountForecast,
+  type CategoryTotal,
+  IMPORT_PREVIEW_ROWS,
+  type ImportPreview,
+  type ImportedStatement,
+  type LedgerSummary,
+  type PostedEntries,
+  type ReconciliationStatus,
+  type TrialBalance
 } from "./Reports.ts"
 import type { Workspace } from "./Workspace.ts"
+
+export interface StatementInput {
+  readonly accountId: string
+  readonly csv: string
+  readonly format?: StatementFormat | undefined
+}
+
+// The rows of a statement, read with the given or the detected format.
+const statementOf = (input: StatementInput) => {
+  const format = input.format ?? detectFormat(input.csv)
+  if (format instanceof UnreadableStatement) return new CsvImportError({ line: 0, reason: format.reason })
+  const statement = readStatement(input.csv, format)
+  return statement instanceof CsvImportError ? statement : { format, ...statement }
+}
+
+const UNCATEGORIZED = "Uncategorized"
 
 export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory | CobolError
 
@@ -70,11 +97,11 @@ export class Ledger extends Context.Service<Ledger, {
   // A new entry with negated postings and `reverses` set. Idempotent:
   // reversing twice returns the same reversal entry.
   readonly reverse: (entryId: string) => Effect.Effect<JournalEntry, UnknownEntry | PostError>
-  // Bank statement rows `date,description,amount[,category]`, all or nothing.
-  readonly importCsv: (input: {
-    readonly accountId: string
-    readonly csv: string
-  }) => Effect.Effect<PostedEntries, PostError | CsvImportError>
+  // A bank statement, read with `format` (detected when omitted), all or
+  // nothing. Rows already imported on the account are skipped.
+  readonly importCsv: (input: StatementInput) => Effect.Effect<ImportedStatement, PostError | CsvImportError>
+  // What `importCsv` would do with the same input, without writing.
+  readonly previewImport: (input: StatementInput) => Effect.Effect<ImportPreview, UnknownAccount | CsvImportError>
   readonly listEntries: Effect.Effect<ReadonlyArray<EntryStatus>>
   readonly reconcile: (entryId: string) => Effect.Effect<void, UnknownEntry>
   readonly unreconcile: (entryId: string) => Effect.Effect<void, UnknownEntry>
@@ -259,14 +286,50 @@ export class Ledger extends Context.Service<Ledger, {
           return yield* storeEntry(reversal)
         })
 
-      // One statement row becomes one balanced entry: the account moves by
-      // `amount`, the category's account by `-amount`. Every row is parsed and
-      // validated before anything is stored.
-      const importCsv = (input: { readonly accountId: string; readonly csv: string }) =>
+      // The statement's rows with their idempotency keys, split into the
+      // ones already imported on the account and the new ones.
+      const sortRows = (accountId: string, rows: ReadonlyArray<StatementRow>) => {
+        const keys = rowKeys(accountId, rows)
+        return Effect.map(repository.findTakenKeys(keys), (taken) =>
+          rows.map((row, i) => ({ row, key: keys[i]!, alreadyImported: taken.has(keys[i]!) })))
+      }
+
+      const previewImport = (input: StatementInput) =>
         Effect.gen(function*() {
-          const rows = parseImportEntries(input.csv)
-          if (rows instanceof CsvImportError) return yield* rows
+          const statement = statementOf(input)
+          if (statement instanceof CsvImportError) return yield* statement
+          yield* requireAccount(input.accountId)
+          const sorted = yield* sortRows(input.accountId, statement.rows)
+          return {
+            format: statement.format,
+            columns: statement.columns,
+            rows: sorted.slice(0, IMPORT_PREVIEW_ROWS).map(({ row, alreadyImported }) => ({
+              line: row.line,
+              date: row.date,
+              description: row.description,
+              amount: row.amount,
+              category: row.category ?? UNCATEGORIZED,
+              alreadyImported
+            })),
+            total: sorted.length,
+            alreadyImported: sorted.filter((s) => s.alreadyImported).length
+          }
+        })
+
+      // One statement row becomes one balanced entry: the account moves by
+      // `amount`, the category's account by `-amount`. Every row is read and
+      // validated before anything is stored. Each row carries an idempotency
+      // key derived from its content, so importing an overlapping statement
+      // again, even concurrently, posts only the rows not imported yet.
+      const importCsv = (input: StatementInput) =>
+        Effect.gen(function*() {
+          const statement = statementOf(input)
+          if (statement instanceof CsvImportError) return yield* statement
           const account = yield* requireAccount(input.accountId)
+          const sorted = yield* sortRows(account.id, statement.rows)
+          const fresh = sorted.filter((s) => !s.alreadyImported)
+          const skipped = sorted.length - fresh.length
+          if (fresh.length === 0) return { count: 0, entries: [], skipped }
           const accounts = yield* repository.listAccounts
           const categories = yield* repository.listCategories
           // Categories are matched by name, case-insensitively. Missing ones
@@ -285,8 +348,8 @@ export class Ledger extends Context.Service<Ledger, {
             })
             return category
           }
-          const entries = rows.map((row): JournalEntry => {
-            const category = categoryFor(row.category, row.amount)
+          const entries = fresh.map(({ row, key }): JournalEntry => {
+            const category = categoryFor(row.category ?? UNCATEGORIZED, row.amount)
             return {
               id: crypto.randomUUID(),
               date: row.date,
@@ -295,7 +358,8 @@ export class Ledger extends Context.Service<Ledger, {
                 { accountId: account.id, amount: row.amount },
                 { accountId: category.accountId, amount: Amount.negate(row.amount) }
               ],
-              categoryId: category.id
+              categoryId: category.id,
+              idempotencyKey: key
             }
           })
           const plannedList = [...planned.values()]
@@ -322,7 +386,10 @@ export class Ledger extends Context.Service<Ledger, {
             }
           })
           const stored = Arr.isReadonlyArrayNonEmpty(finalEntries) ? yield* repository.insertEntries(finalEntries) : []
-          return { count: stored.length, entries: stored }
+          // A concurrent import of the same rows stored them first: those
+          // come back as the entries already stored and count as skipped.
+          const created = stored.filter((entry, i) => entry.id === finalEntries[i]!.id)
+          return { count: created.length, entries: created, skipped: skipped + stored.length - created.length }
         })
 
       const setReconciled = (entryId: string, reconciled: boolean): Effect.Effect<void, UnknownEntry> =>
@@ -651,6 +718,7 @@ export class Ledger extends Context.Service<Ledger, {
         post,
         reverse,
         importCsv,
+        previewImport,
         listEntries: repository.listEntries,
         reconcile: (entryId) => setReconciled(entryId, true),
         unreconcile: (entryId) => setReconciled(entryId, false),

@@ -241,6 +241,15 @@ export const makePgLedgerRepository = (
       listEntries: orDefect(Effect.map(queryEntries(), groupEntries)),
       findEntry: (entryId) => orDefect(findEntryBy("id", entryId)),
       findByIdempotencyKey: (key) => orDefect(findEntryBy("idempotency_key", key)),
+      // Served by the unique (user_id, idempotency_key) index; a statement has
+      // at most 20000 rows, well under PostgreSQL's 65535 parameters.
+      findTakenKeys: (keys) =>
+        keys.length === 0
+          ? Effect.succeed(new Set<string>())
+          : orDefect(Effect.map(
+            sql<{ readonly idempotency_key: string }>`select idempotency_key from entries where user_id = ${userId} and idempotency_key in ${sql.in(keys)}`,
+            (rows) => new Set(rows.map((r) => r.idempotency_key))
+          )),
       findReversalOf: (entryId) => orDefect(findEntryBy("reverses", entryId)),
       insertEntries: (entries) =>
         orDefect(sql.withTransaction(Effect.forEach(entries, insertEntry))),

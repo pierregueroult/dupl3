@@ -243,3 +243,21 @@ test("PG: budgets and recurring payments are removed only from their own workspa
     expect((yield* ledgerA.listRecurring).length).toBe(0)
   }))
 })
+
+test("PG: re-importing an overlapping statement, even concurrently, posts each row once", async () => {
+  await withPg(Effect.gen(function*() {
+    const ledger = yield* makeLedger(userA)
+    const checking = yield* ledger.createAccount({ name: "Compte courant", type: "Asset", currency: "EUR" })
+    const csv = "Date;Libellé;Montant\n03/11/2026;CB MARCHE;-12,50\n03/11/2026;CB MARCHE;-12,50\n04/11/2026;VIR PAIE;2500"
+    const results = yield* Effect.all(
+      [ledger.importCsv({ accountId: checking.id, csv }), ledger.importCsv({ accountId: checking.id, csv })],
+      { concurrency: 2 }
+    )
+    expect(results.reduce((n, r) => n + r.count, 0)).toBe(3)
+    const preview = yield* ledger.previewImport({ accountId: checking.id, csv: `${csv}\n05/11/2026;CB PAIN;-3,20` })
+    expect([preview.total, preview.alreadyImported]).toEqual([4, 3])
+    const again = yield* ledger.importCsv({ accountId: checking.id, csv: `${csv}\n05/11/2026;CB PAIN;-3,20` })
+    expect([again.count, again.skipped]).toEqual([1, 3])
+    expect((yield* ledger.listEntries).length).toBe(4)
+  }))
+})

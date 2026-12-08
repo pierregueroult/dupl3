@@ -83,6 +83,11 @@ export const makeMemoryRepository = (workspace: Workspace): Effect.Effect<Ledger
           return entry === undefined ? undefined : { ...entry, reconciled: s.reconciled.has(entry.id) }
         }),
       findByIdempotencyKey: (key) => read((s) => s.entries.find((e) => e.idempotencyKey === key)),
+      findTakenKeys: (keys) =>
+        read((s) => {
+          const wanted = new Set(keys)
+          return new Set(s.entries.flatMap((e) => (e.idempotencyKey !== undefined && wanted.has(e.idempotencyKey) ? [e.idempotencyKey] : [])))
+        }),
       findReversalOf: (entryId) => read((s) => s.entries.find((e) => e.reverses === entryId)),
       insertEntries: (entries) => Ref.modify(state, (s) => appendEntries(s, entries)),
       setReconciled: (entryId, reconciled) =>
