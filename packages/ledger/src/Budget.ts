@@ -25,6 +25,10 @@ export const BudgetStatus = Schema.Struct({
 })
 export type BudgetStatus = typeof BudgetStatus.Type
 
+export class UnknownBudget extends Schema.TaggedError<UnknownBudget>()("UnknownBudget", {
+  budgetId: Schema.String
+}) {}
+
 export class InvalidBudget extends Schema.TaggedError<InvalidBudget>()("InvalidBudget", {
   reason: Schema.String
 }) {}

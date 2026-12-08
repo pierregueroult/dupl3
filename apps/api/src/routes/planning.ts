@@ -32,6 +32,8 @@ const currentMonth = () => new Date().toISOString().slice(0, 7)
 
 const postedJson = HttpServerResponse.schemaJson(PostedEntries)
 
+const idParam = HttpRouter.schemaPathParams(Schema.Struct({ id: Schema.String }))
+
 const badRequest = (reason: string) => HttpServerResponse.text(reason, { status: 400 })
 
 export const PlanningRoutes = HttpRouter.addAll([
@@ -56,6 +58,11 @@ export const PlanningRoutes = HttpRouter.addAll([
     const input = yield* HttpServerRequest.schemaBodyJson(NewBudget)
     return yield* HttpServerResponse.schemaJson(Budget)(yield* ledger.setBudget(input))
   })),
+  HttpRouter.route("DELETE", "/api/budgets/:id", Effect.gen(function*() {
+    const ledger = yield* currentLedger
+    yield* ledger.removeBudget((yield* idParam).id)
+    return HttpServerResponse.empty({ status: 204 })
+  })),
   HttpRouter.route("GET", "/api/budgets/status", Effect.gen(function*() {
     const ledger = yield* currentLedger
     const { month } = yield* monthParam
@@ -72,6 +79,12 @@ export const PlanningRoutes = HttpRouter.addAll([
     const ledger = yield* currentLedger
     const input = yield* HttpServerRequest.schemaBodyJson(NewRecurringPayment)
     return yield* HttpServerResponse.schemaJson(RecurringPayment)(yield* ledger.addRecurring(input), { status: 201 })
+  })),
+  // Stops future occurrences; the entries already posted stay.
+  HttpRouter.route("DELETE", "/api/recurring/:id", Effect.gen(function*() {
+    const ledger = yield* currentLedger
+    yield* ledger.removeRecurring((yield* idParam).id)
+    return HttpServerResponse.empty({ status: 204 })
   })),
   HttpRouter.route("POST", "/api/recurring/process", Effect.gen(function*() {
     return yield* postedJson(yield* (yield* currentLedger).processRecurring())

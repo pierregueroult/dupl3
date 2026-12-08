@@ -58,9 +58,14 @@ export interface LedgerRepository {
   readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
   // One budget per category: an existing budget keeps its id.
   readonly upsertBudget: (budget: Budget) => Effect.Effect<Budget>
+  // Returns false when the budget does not exist in this workspace.
+  readonly deleteBudget: (budgetId: string) => Effect.Effect<boolean>
 
   readonly listRecurring: Effect.Effect<ReadonlyArray<RecurringPayment>>
   readonly insertRecurring: (payment: RecurringPayment) => Effect.Effect<void>
+  // Stops future occurrences; entries already posted stay. Returns false when
+  // the payment does not exist in this workspace.
+  readonly deleteRecurring: (paymentId: string) => Effect.Effect<boolean>
   // Stores one occurrence's entry and moves the payment's next date forward
   // (never backward), atomically.
   readonly recordOccurrence: (

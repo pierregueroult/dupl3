@@ -5,6 +5,7 @@ import { clearToken, makeApi } from "./api.ts"
 import { AccountsPage } from "./pages/Accounts.ts"
 import { Dashboard } from "./pages/Dashboard.ts"
 import { LoginPage } from "./pages/Login.ts"
+import { PlanningPage } from "./pages/Planning.ts"
 import { TransactionsPage } from "./pages/Transactions.ts"
 import { AppRoute } from "./routes.ts"
 
@@ -63,6 +64,7 @@ const AppDef = Html.component({
       Index: (r) => Dashboard(h, { key: AppRoute.printPath(r) }),
       Accounts: (r) => AccountsPage(h, { key: AppRoute.printPath(r) }),
       Transactions: (r) => TransactionsPage(h, { key: AppRoute.printPath(r) }),
+      Planning: (r) => PlanningPage(h, { key: AppRoute.printPath(r) }),
       Login: (r) => LoginPage(h, { key: AppRoute.printPath(r) }),
       NotFound: () => h.section(h.h1.class("text-2xl font-semibold").children("Page not found"))
     })
@@ -86,7 +88,8 @@ const AppDef = Html.component({
         h.nav.class("flex gap-1 overflow-x-auto lg:flex-1 lg:flex-col").attr("aria-label", "Main").children(
           navLink(h, AppRoute.Index.href(), "Overview", route._tag === "Index"),
           navLink(h, AppRoute.Accounts.href(), "Accounts", route._tag === "Accounts"),
-          navLink(h, AppRoute.Transactions.href(), "Transactions", route._tag === "Transactions")
+          navLink(h, AppRoute.Transactions.href(), "Transactions", route._tag === "Transactions"),
+          navLink(h, AppRoute.Planning.href(), "Planning", route._tag === "Planning")
         ),
         h.button
           .class("hidden rounded-md px-3 py-2 text-left text-sm text-muted hover:bg-sunken hover:text-ink lg:block")

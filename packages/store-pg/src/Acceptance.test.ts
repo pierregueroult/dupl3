@@ -218,3 +218,28 @@ test("PG: loans fall due monthly and are processed once", async () => {
     expect((yield* ledger.listEntries).length).toBe(3)
   }))
 })
+
+test("PG: budgets and recurring payments are removed only from their own workspace", async () => {
+  await withPg(Effect.gen(function*() {
+    const ledgerA = yield* makeLedger(userA)
+    const ledgerB = yield* makeLedger(userB)
+    const checkingA = yield* ledgerA.createAccount({ name: "A checking", type: "Asset", currency: "EUR" })
+    const rent = yield* ledgerA.createCategory({ name: "Loyer", accountType: "Expense", currency: "EUR" })
+    const budget = yield* ledgerA.setBudget({ categoryId: rent.id, amount: L.fromString("900") })
+    const payment = yield* ledgerA.addRecurring({
+      description: "Loyer",
+      amount: L.fromString("-800"),
+      accountId: checkingA.id,
+      categoryId: rent.id,
+      dayOfMonth: 5
+    })
+    expect((yield* Effect.flip(ledgerB.removeBudget(budget.id)))._tag).toBe("UnknownBudget")
+    expect((yield* Effect.flip(ledgerB.removeRecurring(payment.id)))._tag).toBe("UnknownRecurring")
+    expect((yield* ledgerA.listBudgets).length).toBe(1)
+    expect((yield* ledgerA.listRecurring).length).toBe(1)
+    yield* ledgerA.removeBudget(budget.id)
+    yield* ledgerA.removeRecurring(payment.id)
+    expect((yield* ledgerA.listBudgets).length).toBe(0)
+    expect((yield* ledgerA.listRecurring).length).toBe(0)
+  }))
+})

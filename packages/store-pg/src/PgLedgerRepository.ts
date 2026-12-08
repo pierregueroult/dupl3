@@ -281,6 +281,12 @@ export const makePgLedgerRepository = (
           (rows) => ({ ...budget, id: rows[0]?.id ?? budget.id })
         )),
 
+      deleteBudget: (budgetId) =>
+        orDefect(Effect.map(
+          sql<IdRow>`delete from budgets where id = ${budgetId} and user_id = ${userId} returning id`,
+          (rows) => rows.length > 0
+        )),
+
       listRecurring: orDefect(Effect.map(
         sql<RecurringRow>`select id, description, amount, account_id, category_id, day_of_month, next_date from recurring_payments where user_id = ${userId} order by next_date, id`,
         (rows) => rows.map(toRecurring)
@@ -296,6 +302,11 @@ export const makePgLedgerRepository = (
           day_of_month: payment.dayOfMonth,
           next_date: payment.nextDate.toISOString()
         })}`),
+      deleteRecurring: (paymentId) =>
+        orDefect(Effect.map(
+          sql<IdRow>`delete from recurring_payments where id = ${paymentId} and user_id = ${userId} returning id`,
+          (rows) => rows.length > 0
+        )),
       recordOccurrence: (entry, paymentId, nextDate) =>
         orDefect(sql.withTransaction(Effect.gen(function*() {
           const stored = yield* insertEntry(entry)

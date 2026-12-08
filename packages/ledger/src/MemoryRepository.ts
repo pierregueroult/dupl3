@@ -113,7 +113,18 @@ export const makeMemoryRepository = (workspace: Workspace): Effect.Effect<Ledger
           return [updated, { ...s, budgets: s.budgets.map((b) => (b.id === existing.id ? updated : b)) }]
         }),
 
+      deleteBudget: (budgetId) =>
+        Ref.modify(state, (s) => [
+          s.budgets.some((b) => b.id === budgetId),
+          { ...s, budgets: s.budgets.filter((b) => b.id !== budgetId) }
+        ]),
+
       listRecurring: read((s) => s.recurring),
+      deleteRecurring: (paymentId) =>
+        Ref.modify(state, (s) => [
+          s.recurring.some((r) => r.id === paymentId),
+          { ...s, recurring: s.recurring.filter((r) => r.id !== paymentId) }
+        ]),
       insertRecurring: (payment) => Ref.update(state, (s) => ({ ...s, recurring: [...s.recurring, payment] })),
       recordOccurrence: (entry, paymentId, nextDate) =>
         Ref.modify(state, (s) => {

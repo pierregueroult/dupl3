@@ -1,7 +1,7 @@
 import { Array as Arr, Context, Effect, Layer } from "effect"
 import { Account, Currency, NewAccount, UnknownAccount } from "./Account.ts"
 import * as Amount from "./Amount.ts"
-import { Budget, BudgetStatus, InvalidBudget, NewBudget } from "./Budget.ts"
+import { Budget, BudgetStatus, InvalidBudget, NewBudget, UnknownBudget } from "./Budget.ts"
 import { Category, DuplicateCategory, NewCategory, UnknownCategory } from "./Category.ts"
 import { Cobol, CobolError } from "./Cobol.ts"
 import { CsvImportError, parseImportEntries } from "./Csv.ts"
@@ -13,6 +13,7 @@ import { makeMemoryRepository } from "./MemoryRepository.ts"
 import {
   InvalidRecurring,
   NewRecurringPayment,
+  UnknownRecurring,
   RecurringPayment,
   advanceMonth,
   nextOccurrence,
@@ -82,6 +83,8 @@ export class Ledger extends Context.Service<Ledger, {
     input: NewRecurringPayment
   ) => Effect.Effect<RecurringPayment, UnknownAccount | UnknownCategory | InvalidRecurring>
   readonly listRecurring: Effect.Effect<ReadonlyArray<RecurringPayment>>
+  // Stops a recurring payment; the entries it already posted stay.
+  readonly removeRecurring: (paymentId: string) => Effect.Effect<void, UnknownRecurring>
   // Posts every due occurrence once, whatever the number of concurrent runs.
   readonly processRecurring: (now?: Date) => Effect.Effect<PostedEntries, PostError>
   readonly forecast: (until: Date) => Effect.Effect<ReadonlyArray<AccountForecast>, CobolError>
@@ -91,6 +94,7 @@ export class Ledger extends Context.Service<Ledger, {
   readonly processLoans: (now?: Date) => Effect.Effect<PostedEntries, PostError>
   readonly setBudget: (input: NewBudget) => Effect.Effect<Budget, UnknownCategory | InvalidBudget>
   readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
+  readonly removeBudget: (budgetId: string) => Effect.Effect<void, UnknownBudget>
   readonly budgetStatus: (month: string) => Effect.Effect<ReadonlyArray<BudgetStatus>, CobolError>
   readonly spendingByCategory: (month: string) => Effect.Effect<ReadonlyArray<CategoryTotal>, CobolError>
   readonly balances: Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
@@ -345,10 +349,16 @@ export class Ledger extends Context.Service<Ledger, {
           }
         })
 
+      // Money moves on a bank account or a debt, so never on the category's own
+      // (expense or income) account: such a payment would post two postings on
+      // one account and block every due occurrence processed with it.
       const addRecurring = (input: NewRecurringPayment) =>
         Effect.gen(function*() {
-          yield* requireAccount(input.accountId)
+          const account = yield* requireAccount(input.accountId)
           yield* requireCategory(input.categoryId)
+          if (account.type !== "Asset" && account.type !== "Liability") {
+            return yield* new InvalidRecurring({ reason: "a recurring payment moves money on a bank account or a debt" })
+          }
           if (Amount.isZero(input.amount)) return yield* new InvalidRecurring({ reason: "amount must be non-zero" })
           const payment: RecurringPayment = {
             id: crypto.randomUUID(),
@@ -444,6 +454,10 @@ export class Ledger extends Context.Service<Ledger, {
       const createLoan = (input: NewLoan) =>
         Effect.gen(function*() {
           const asset = yield* requireAccount(input.accountId)
+          // The borrowed money lands on a bank account.
+          if (asset.type !== "Asset") {
+            return yield* new InvalidLoan({ reason: "a loan is paid into a bank account" })
+          }
           const invalid = validateNewLoan(input)
           if (invalid !== undefined) return yield* invalid
           const schedule = yield* cobol.amortize(Amount.format(input.principal), Amount.format(input.annualRate), input.months)
@@ -534,7 +548,11 @@ export class Ledger extends Context.Service<Ledger, {
 
       const setBudget = (input: NewBudget) =>
         Effect.gen(function*() {
-          yield* requireCategory(input.categoryId)
+          const category = yield* requireCategory(input.categoryId)
+          const accounts = yield* repository.listAccounts
+          if (accounts.find((a) => a.id === category.accountId)?.type !== "Expense") {
+            return yield* new InvalidBudget({ reason: "budgets limit spending: choose an expense category" })
+          }
           if (!Amount.isPositive(input.amount)) {
             return yield* new InvalidBudget({ reason: "budget amount must be positive" })
           }
@@ -639,6 +657,9 @@ export class Ledger extends Context.Service<Ledger, {
         reconciliation,
         addRecurring,
         listRecurring: repository.listRecurring,
+        removeRecurring: (paymentId: string) =>
+          Effect.flatMap(repository.deleteRecurring(paymentId), (deleted) =>
+            deleted ? Effect.void : Effect.fail(new UnknownRecurring({ recurringId: paymentId }))),
         processRecurring,
         forecast,
         createLoan,
@@ -646,6 +667,9 @@ export class Ledger extends Context.Service<Ledger, {
         processLoans,
         setBudget,
         listBudgets: repository.listBudgets,
+        removeBudget: (budgetId: string) =>
+          Effect.flatMap(repository.deleteBudget(budgetId), (deleted) =>
+            deleted ? Effect.void : Effect.fail(new UnknownBudget({ budgetId }))),
         budgetStatus,
         spendingByCategory,
         balances,

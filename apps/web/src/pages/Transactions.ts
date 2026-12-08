@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema, type View } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { DoExportCsv, DoExportJson, DoImportCsv, DoPostEntry, DoReverse } from "../commands.ts"
+import { DoExportCsv, DoExportJson, DoImportCsv, DoPostEntry, DoReverse, DoSetReconciled } from "../commands.ts"
 import { buildPostings } from "../entryForm.ts"
 import { formatMoney, total } from "../money.ts"
 import { LoadCategories, LoadEntries, LoadOverview } from "../queries.ts"
@@ -19,6 +19,7 @@ const TransactionsMessage = UiSchema.TaggedEnum({
   UpdatedEntryCategory: { value: Schema.String },
   SubmittedEntry: {},
   ReversedEntry: { entryId: Schema.String },
+  SetReconciled: { entryId: Schema.String, reconciled: Schema.Boolean },
   ChoseCsvFile: { file: Schema.instanceOf(File) },
   UpdatedImportAccount: { value: Schema.String },
   ExportedCsv: {},
@@ -110,6 +111,7 @@ const TransactionsDef = Html.component({
       }))
     },
     ReversedEntry: ($, { entryId }) => $.run(DoReverse.make({ entryId })),
+    SetReconciled: ($, { entryId, reconciled }) => $.run(DoSetReconciled.make({ entryId, reconciled })),
     ChoseCsvFile: ($, { file }) => $.run(DoImportCsv.make({ accountId: $.model.importAccountId, file })),
     UpdatedImportAccount: ($, { value }) => $.evolve({ importAccountId: value }),
     ExportedCsv: ($) => $.run(DoExportCsv.make({})),
@@ -309,14 +311,23 @@ const TransactionsDef = Html.component({
                       h.td.class(ui.numCell, "whitespace-nowrap text-ink").children(
                         `${formatMoney(total(entry.postings.filter((p) => isPositive(p.amount)).map((p) => p.amount)))} €`
                       ),
-                      h.td.class(ui.cell, "pr-5 text-right").children(
-                        entry.reverses === undefined &&
+                      h.td.class(ui.cell, "whitespace-nowrap pr-5 text-right").children(
+                        h.span.class("inline-flex gap-4").children(
                           h.button
                             .class(ui.linkButton)
                             .attr("type", "button")
-                            .disabled(h.isRunning(DoReverse))
-                            .on("click", TransactionsMessage.ReversedEntry({ entryId: entry.id }))
-                            .children("Reverse")
+                            .attr("title", entry.reconciled ? "Matched with your bank statement" : "Mark as matched with your bank statement")
+                            .disabled(h.isRunning(DoSetReconciled))
+                            .on("click", TransactionsMessage.SetReconciled({ entryId: entry.id, reconciled: !entry.reconciled }))
+                            .children(entry.reconciled ? "Unreconcile" : "Reconcile"),
+                          entry.reverses === undefined &&
+                            h.button
+                              .class(ui.linkButton)
+                              .attr("type", "button")
+                              .disabled(h.isRunning(DoReverse))
+                              .on("click", TransactionsMessage.ReversedEntry({ entryId: entry.id }))
+                              .children("Reverse")
+                        )
                       )
                     )
                   ))
@@ -334,6 +345,7 @@ export const TransactionsPage = Component.provide(TransactionsDef, [
   LoadCategories.layer,
   DoPostEntry.layer,
   DoReverse.layer,
+  DoSetReconciled.layer,
   DoImportCsv.layer,
   DoExportCsv.layer,
   DoExportJson.layer

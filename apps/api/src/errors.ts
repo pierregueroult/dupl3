@@ -8,6 +8,8 @@ import type {
   InvalidLoan,
   InvalidRecurring,
   UnbalancedEntry,
+  UnknownBudget,
+  UnknownRecurring,
   UnknownAccount,
   UnknownCategory,
   UnknownEntry
@@ -25,6 +27,8 @@ export type DomainError =
   | UnknownAccount
   | UnknownCategory
   | UnknownEntry
+  | UnknownBudget
+  | UnknownRecurring
   | DuplicateCategory
   | UnbalancedEntry
   | InvalidEntry
@@ -54,6 +58,10 @@ export const toResponse = (error: DomainError): Effect.Effect<HttpServerResponse
       return Effect.succeed(text(`unknown category: ${error.categoryId}`, 404))
     case "UnknownEntry":
       return Effect.succeed(text(`unknown entry: ${error.entryId}`, 404))
+    case "UnknownBudget":
+      return Effect.succeed(text(`unknown budget: ${error.budgetId}`, 404))
+    case "UnknownRecurring":
+      return Effect.succeed(text(`unknown recurring payment: ${error.recurringId}`, 404))
     case "UnbalancedEntry":
       return Effect.succeed(text(`unbalanced entry, difference: ${error.difference}`, 422))
     case "CsvImportError":
@@ -76,25 +84,33 @@ export const toResponse = (error: DomainError): Effect.Effect<HttpServerResponse
 // describes the expected shape, so it is safe and useful to send back.
 const invalidRequest = (error: Schema.SchemaError) => Effect.succeed(text(error.message, 400))
 
+// One handler per domain error, checked by the compiler: an error added to
+// DomainError without a handler here would answer a bare 500.
+const handlers: {
+  readonly [Tag in DomainError["_tag"]]: (
+    error: Extract<DomainError, { readonly _tag: Tag }>
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse>
+} = {
+  Unauthorized: toResponse,
+  InvalidCredentials: toResponse,
+  DuplicateEmail: toResponse,
+  WeakPassword: toResponse,
+  UnknownAccount: toResponse,
+  UnknownCategory: toResponse,
+  UnknownEntry: toResponse,
+  UnknownBudget: toResponse,
+  UnknownRecurring: toResponse,
+  DuplicateCategory: toResponse,
+  UnbalancedEntry: toResponse,
+  InvalidEntry: toResponse,
+  InvalidBudget: toResponse,
+  InvalidRecurring: toResponse,
+  InvalidLoan: toResponse,
+  CsvImportError: toResponse,
+  CobolError: toResponse
+}
+
 export const DomainErrors = HttpRouter.middleware<{ handles: DomainError | Schema.SchemaError }>()(
-  Effect.succeed((effect) =>
-    effect.pipe(Effect.catchTags({
-      Unauthorized: toResponse,
-      InvalidCredentials: toResponse,
-      DuplicateEmail: toResponse,
-      WeakPassword: toResponse,
-      UnknownAccount: toResponse,
-      UnknownCategory: toResponse,
-      UnknownEntry: toResponse,
-      DuplicateCategory: toResponse,
-      UnbalancedEntry: toResponse,
-      InvalidEntry: toResponse,
-      InvalidBudget: toResponse,
-      InvalidRecurring: toResponse,
-      InvalidLoan: toResponse,
-      CsvImportError: toResponse,
-      CobolError: toResponse,
-      SchemaError: invalidRequest
-    }))),
+  Effect.succeed((effect) => effect.pipe(Effect.catchTags({ ...handlers, SchemaError: invalidRequest }))),
   { global: true }
 )

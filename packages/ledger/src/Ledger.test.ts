@@ -326,6 +326,62 @@ test("recurring: add validates account/category/amount, nextDate is the next occ
   }))
 })
 
+test("recurring: moves money on a bank account or a debt, never on its category's account", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Courses", accountType: "Expense", currency: "EUR" })
+    const onCategory = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("-10"), accountId: food.accountId, categoryId: food.id, dayOfMonth: 3 }))
+    expect(onCategory._tag).toBe("InvalidRecurring")
+    const other = yield* ledger.createCategory({ name: "Loisirs", accountType: "Expense", currency: "EUR" })
+    const onExpense = yield* Effect.flip(ledger.addRecurring({ description: "x", amount: Amount.fromString("-10"), accountId: other.accountId, categoryId: food.id, dayOfMonth: 3 }))
+    expect(onExpense._tag).toBe("InvalidRecurring")
+    expect((yield* ledger.listRecurring).length).toBe(0)
+    yield* ledger.addRecurring({ description: "Box", amount: Amount.fromString("-10"), accountId: checking.id, categoryId: food.id, dayOfMonth: 3 })
+  }))
+})
+
+test("recurring: a stopped payment posts nothing more and keeps its past entries", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const rent = yield* ledger.createCategory({ name: "Loyer", accountType: "Expense", currency: "EUR" })
+    const r = yield* ledger.addRecurring({ description: "Loyer", amount: Amount.fromString("-800"), accountId: checking.id, categoryId: rent.id, dayOfMonth: 15 })
+    const first = yield* ledger.processRecurring(new Date(Date.UTC(2027, 0, 20)))
+    expect(first.count).toBeGreaterThan(0)
+    yield* ledger.removeRecurring(r.id)
+    expect((yield* ledger.listRecurring).length).toBe(0)
+    const later = yield* ledger.processRecurring(new Date(Date.UTC(2027, 5, 20)))
+    expect(later.count).toBe(0)
+    expect((yield* ledger.listEntries).filter((e) => e.description === "Loyer").length).toBe(first.count)
+    const again = yield* Effect.flip(ledger.removeRecurring(r.id))
+    expect(again._tag).toBe("UnknownRecurring")
+  }))
+})
+
+test("budgets: only on expense categories, and removable", async () => {
+  await withLedger(Effect.gen(function*() {
+    yield* setup
+    const ledger = yield* Ledger
+    const salary = yield* ledger.createCategory({ name: "Paie", accountType: "Income", currency: "EUR" })
+    const onIncome = yield* Effect.flip(ledger.setBudget({ categoryId: salary.id, amount: Amount.fromString("100") }))
+    expect(onIncome._tag).toBe("InvalidBudget")
+    const food = yield* ledger.createCategory({ name: "Courses", accountType: "Expense", currency: "EUR" })
+    const budget = yield* ledger.setBudget({ categoryId: food.id, amount: Amount.fromString("300") })
+    yield* ledger.removeBudget(budget.id)
+    expect((yield* ledger.listBudgets).length).toBe(0)
+    const again = yield* Effect.flip(ledger.removeBudget(budget.id))
+    expect(again._tag).toBe("UnknownBudget")
+  }))
+})
+
+test("loan: the borrowed money lands on a bank account", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger } = yield* setup
+    const card = yield* ledger.createAccount({ name: "Carte", type: "Liability", currency: "EUR" })
+    const err = yield* Effect.flip(ledger.createLoan({ name: "Auto", principal: Amount.fromString("5000"), annualRate: Amount.fromString("0.03"), months: 24, accountId: card.id }))
+    expect(err._tag).toBe("InvalidLoan")
+  }))
+})
+
 test("recurring: processRecurring posts every due date once and advances nextDate", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking } = yield* setup

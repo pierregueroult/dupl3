@@ -25,6 +25,10 @@ export const NewRecurringPayment = Schema.Struct({
 })
 export type NewRecurringPayment = typeof NewRecurringPayment.Type
 
+export class UnknownRecurring extends Schema.TaggedError<UnknownRecurring>()("UnknownRecurring", {
+  recurringId: Schema.String
+}) {}
+
 export class InvalidRecurring extends Schema.TaggedError<InvalidRecurring>()("InvalidRecurring", {
   reason: Schema.String
 }) {}

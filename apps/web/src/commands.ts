@@ -105,3 +105,89 @@ export class DoExportJson extends Command.Service<DoExportJson>()("app/DoExportJ
       () => "Exported dupl3-export.json (full workspace)."
     )))
 }
+
+export class DoCreateCategory extends Command.Service<DoCreateCategory>()("app/DoCreateCategory", {
+  args: { name: Schema.String, accountType: Schema.Literals(["Expense", "Income"]) },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    (args: { name: string; accountType: "Expense" | "Income" }) =>
+      toMessage(
+        api.post("/categories", Schema.Unknown, { ...args, currency: "EUR" }),
+        () => `Category "${args.name}" created.`
+      )))
+}
+
+export class DoSetBudget extends Command.Service<DoSetBudget>()("app/DoSetBudget", {
+  args: { categoryId: Schema.String, amount: Schema.String },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    (args: { categoryId: string; amount: string }) =>
+      toMessage(api.post("/budgets", Schema.Unknown, args), () => "Budget saved.")))
+}
+
+export class DoRemoveBudget extends Command.Service<DoRemoveBudget>()("app/DoRemoveBudget", {
+  args: { budgetId: Schema.String },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    ({ budgetId }: { budgetId: string }) =>
+      toMessage(api.delete(`/budgets/${encodeURIComponent(budgetId)}`), () => "Budget removed.")))
+}
+
+export class DoAddRecurring extends Command.Service<DoAddRecurring>()("app/DoAddRecurring", {
+  args: {
+    description: Schema.String,
+    amount: Schema.String,
+    accountId: Schema.String,
+    categoryId: Schema.String,
+    dayOfMonth: Schema.Number
+  },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    (args: { description: string; amount: string; accountId: string; categoryId: string; dayOfMonth: number }) =>
+      toMessage(api.post("/recurring", Schema.Unknown, args), () => `Recurring payment "${args.description}" added.`)))
+}
+
+export class DoStopRecurring extends Command.Service<DoStopRecurring>()("app/DoStopRecurring", {
+  args: { recurringId: Schema.String },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    ({ recurringId }: { recurringId: string }) =>
+      toMessage(
+        api.delete(`/recurring/${encodeURIComponent(recurringId)}`),
+        () => "Recurring payment stopped. The payments already made stay in the journal."
+      )))
+}
+
+export class DoCreateLoan extends Command.Service<DoCreateLoan>()("app/DoCreateLoan", {
+  args: {
+    name: Schema.String,
+    principal: Schema.String,
+    annualRate: Schema.String,
+    months: Schema.Number,
+    accountId: Schema.String
+  },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    (args: { name: string; principal: string; annualRate: string; months: number; accountId: string }) =>
+      toMessage(api.post("/loans", Schema.Unknown, args), () => `Loan "${args.name}" added.`)))
+}
+
+export class DoSetReconciled extends Command.Service<DoSetReconciled>()("app/DoSetReconciled", {
+  args: { entryId: Schema.String, reconciled: Schema.Boolean },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    ({ entryId, reconciled }: { entryId: string; reconciled: boolean }) => {
+      const path = `/entries/${encodeURIComponent(entryId)}/reconcile`
+      return toMessage(
+        reconciled ? api.postEmpty(path) : api.delete(path),
+        () => (reconciled ? "Marked as reconciled." : "Marked as not reconciled.")
+      )
+    }))
+}

@@ -60,6 +60,7 @@ export const makeApi = Effect.gen(function*() {
         execute(body === undefined ? HttpClientRequest.post(path) : HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(path), body)),
         decode(schema)
       ),
-    postEmpty: (path: string) => Effect.asVoid(execute(HttpClientRequest.post(path)))
+    postEmpty: (path: string) => Effect.asVoid(execute(HttpClientRequest.post(path))),
+    delete: (path: string) => Effect.asVoid(execute(HttpClientRequest.delete(path)))
   }
 })
