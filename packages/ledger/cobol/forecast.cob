@@ -30,7 +30,7 @@ WORKING-STORAGE SECTION.
 01  WS-D8                       PIC 9(8).
 01  WS-D                        PIC 9(2) COMP-5.
 01  WS-KEY                      PIC X(80).
-01  WS-OUT                      PIC -(12)9.9999.
+01  WS-OUT                      PIC -(15)9.9999.
 01  WS-COUNT                    PIC 9(4) COMP-5 VALUE 0.
 01  WS-I                        PIC 9(4) COMP-5.
 01  WS-J                        PIC 9(4) COMP-5.
@@ -83,11 +83,20 @@ ADD-TO-KEY.
         ADD 1 TO WS-I
     END-PERFORM
     IF WS-I >= WS-COUNT
+        IF WS-COUNT >= 2000
+            DISPLAY "too many account-months (max 2000)" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
         ADD 1 TO WS-COUNT
         MOVE WS-KEY TO K-KEY(WS-COUNT)
         MOVE 0 TO K-TOTAL(WS-COUNT)
     END-IF
-    ADD WS-AMT TO K-TOTAL(WS-I + 1).
+    ADD WS-AMT TO K-TOTAL(WS-I + 1) ON SIZE ERROR
+        DISPLAY "total overflow" UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        STOP RUN
+    END-ADD.
 
 ADVANCE-NEXT.
     UNSTRING WS-NEXT DELIMITED BY "-" INTO WS-Y WS-M
@@ -97,11 +106,14 @@ ADVANCE-NEXT.
     ELSE
         ADD 1 TO WS-M
     END-IF
-    MOVE WS-Y TO WS-D8(1:4)
-    MOVE WS-M TO WS-D8(5:2)
-    MOVE 1 TO WS-D8(7:2)
-    COMPUTE WS-D8 = FUNCTION INTEGER-OF-DATE(WS-D8) - 1
-    COMPUTE WS-D = FUNCTION MOD(FUNCTION DATE-OF-INTEGER(WS-D8), 100)
+    *> Length of the new month = day before the 1st of the month after it.
+    IF WS-M = 12
+        COMPUTE WS-D8 = (WS-Y + 1) * 10000 + 101
+    ELSE
+        COMPUTE WS-D8 = WS-Y * 10000 + (WS-M + 1) * 100 + 1
+    END-IF
+    COMPUTE WS-D8 = FUNCTION DATE-OF-INTEGER(FUNCTION INTEGER-OF-DATE(WS-D8) - 1)
+    COMPUTE WS-D = FUNCTION MOD(WS-D8, 100)
     IF WS-DAY < WS-D
         MOVE WS-DAY TO WS-D
     END-IF

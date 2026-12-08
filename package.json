@@ -15,8 +15,8 @@
     "effect:pull": "git fetch --depth 1 https://github.com/Effect-TS/effect.git main && git subtree pull --prefix=repos/effect FETCH_HEAD --squash"
   },
   "devDependencies": {
-    "@effect/language-service": "latest",
-    "@types/bun": "latest",
-    "typescript": "latest"
+    "@effect/language-service": "0.87.5",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
   }
 }

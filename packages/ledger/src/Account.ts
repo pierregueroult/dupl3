@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { Label } from "./Label.ts"
 
 // The five double-entry account types.
 export const AccountType = Schema.Literals([
@@ -24,7 +25,7 @@ export const Account = Schema.Struct({
 export type Account = typeof Account.Type
 
 export const NewAccount = Schema.Struct({
-  name: Schema.String,
+  name: Label,
   type: AccountType,
   currency: Currency
 })

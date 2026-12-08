@@ -25,7 +25,7 @@ WORKING-STORAGE SECTION.
 01  WS-COUNT                    PIC 9(4) COMP-5 VALUE 0.
 01  WS-I                        PIC 9(4) COMP-5.
 01  WS-J                        PIC 9(4) COMP-5.
-01  WS-OUT                      PIC -(12)9.9999.
+01  WS-OUT                      PIC -(15)9.9999.
 01  WS-HOLD                     PIC X(128).
 01  ACCT-TABLE.
     02  ACCT-ENTRY OCCURS 1000 TIMES.
@@ -61,11 +61,20 @@ ADD-POSTING.
         ADD 1 TO WS-I
     END-PERFORM
     IF WS-I >= WS-COUNT
+        IF WS-COUNT >= 1000
+            DISPLAY "too many distinct keys (max 1000)" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
         ADD 1 TO WS-COUNT
         MOVE WS-ACCT TO T-ACCT-ID(WS-COUNT)
         MOVE 0 TO T-BAL(WS-COUNT)
     END-IF
-    ADD WS-AMT TO T-BAL(WS-I + 1).
+    ADD WS-AMT TO T-BAL(WS-I + 1) ON SIZE ERROR
+        DISPLAY "balance overflow" UPON SYSERR
+        MOVE 3 TO RETURN-CODE
+        STOP RUN
+    END-ADD.
 
 SORT-TABLE.
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I >= WS-COUNT

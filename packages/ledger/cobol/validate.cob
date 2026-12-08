@@ -29,7 +29,7 @@ WORKING-STORAGE SECTION.
 01  WS-CMD                      PIC X(8).
 01  WS-ACCT                     PIC X(64).
 01  WS-AMT-STR                  PIC X(64).
-01  WS-AMT                      PIC S9(13)V9(4).
+01  WS-AMT                      PIC S9(12)V9(4).
 01  WS-TOTAL                    PIC S9(17)V9(4) VALUE 0.
 01  WS-COUNT                    PIC 9(4) COMP-5 VALUE 0.
 01  WS-STATUS                   PIC X(16) VALUE "OK".
@@ -105,7 +105,7 @@ HANDLE-LINE.
         MOVE FUNCTION TRIM(WS-AMT-STR) TO WS-REASON
         EXIT PARAGRAPH
     END-IF
-    IF WS-INT-DIGITS > 13
+    IF WS-INT-DIGITS > 12
         MOVE "OVERFLOW" TO WS-STATUS
         MOVE FUNCTION TRIM(WS-AMT-STR) TO WS-REASON
         EXIT PARAGRAPH
@@ -117,8 +117,9 @@ HANDLE-LINE.
         MOVE "total overflow" TO WS-REASON
     END-ADD.
 
-*> Accepts an optional leading '-', digits and at most one '.', with at most
-*> 4 fractional digits. Sets WS-NUM-OK to "N" on anything else.
+*> Accepts an optional leading '-', at least one integer digit and, after an
+*> optional single '.', 1 to 4 fractional digits ("1." and ".5" are refused,
+*> like the TypeScript reference). Sets WS-NUM-OK to "N" on anything else.
 CHECK-AMT.
     MOVE "Y" TO WS-NUM-OK
     MOVE 0 TO WS-DOT WS-DIGITS WS-INT-DIGITS WS-FRAC-DIGITS
@@ -151,7 +152,10 @@ CHECK-AMT.
             END-IF
         END-IF
     END-PERFORM
-    IF WS-DIGITS = 0
+    IF WS-DIGITS = 0 OR WS-INT-DIGITS = 0
+        MOVE "N" TO WS-NUM-OK
+    END-IF
+    IF WS-DOT = 1 AND WS-FRAC-DIGITS = 0
         MOVE "N" TO WS-NUM-OK
     END-IF
     IF WS-FRAC-DIGITS > 4

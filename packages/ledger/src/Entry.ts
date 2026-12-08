@@ -1,5 +1,7 @@
 import { Schema } from "effect"
 import { Amount } from "./Amount.ts"
+import { CalendarDay } from "./Day.ts"
+import { Label } from "./Label.ts"
 
 // A signed amount on one account. Positive is a debit, negative a credit.
 export const Posting = Schema.Struct({
@@ -19,15 +21,16 @@ export const JournalEntry = Schema.Struct({
 })
 export type JournalEntry = typeof JournalEntry.Type
 
+// What a client may submit. `reverses` is not accepted here: a reversal is
+// only created by `reverse(entryId)`, which keeps it idempotent and exact.
 export const NewEntry = Schema.Struct({
-  date: Schema.DateFromString,
-  description: Schema.String,
+  date: CalendarDay,
+  description: Label,
   postings: Schema.Array(Posting),
   categoryId: Schema.optional(Schema.String),
-  reverses: Schema.optional(Schema.String),
   // Client-supplied key: submitting the same operation twice with the same
   // key returns the original entry instead of creating a duplicate.
-  idempotencyKey: Schema.optional(Schema.String)
+  idempotencyKey: Schema.optional(Label)
 })
 export type NewEntry = typeof NewEntry.Type
 

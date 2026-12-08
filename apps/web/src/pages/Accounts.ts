@@ -1,9 +1,10 @@
 import { AccountType, format as formatAmount } from "@dupl3/ledger"
-import { Effect, Schema } from "effect"
+import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { DoCreateAccount, LoadOverview, MutationMessage } from "../queries.ts"
+import { DoCreateAccount } from "../commands.ts"
+import { LoadOverview } from "../queries.ts"
 
 const AccountsMessage = UiSchema.TaggedEnum({
   UpdatedAccountName: { value: Schema.String },
@@ -36,7 +37,7 @@ const AccountsDef = Html.component({
     UpdatedAccountName: ($, { value }) => $.evolve({ accountName: value }),
     UpdatedAccountType: ($, { value }) => $.evolve({ accountType: value }),
     SubmittedAccount: ($) =>
-      $.run(DoCreateAccount.make({ name: $.model.accountName, type: $.model.accountType, currency: "EUR" })),
+      $.run(DoCreateAccount.make({ name: $.model.accountName.trim(), type: $.model.accountType, currency: "EUR" })),
     SucceededAction: ($, { notice }) =>
       $.evolve({ notice, refresh: $.model.refresh + 1, accountName: "" }),
     FailedAction: ($, { reason }) => $.evolve({ notice: `Error: ${reason}` })

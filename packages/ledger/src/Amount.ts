@@ -16,6 +16,7 @@ const isValidMoney = (a: BigDecimal.BigDecimal): boolean => {
 
 export const Amount = Schema.BigDecimalFromString.check(
   Schema.makeFilter((a) => isValidMoney(a), {
+    expected: "a money amount with at most 4 decimal places and |amount| <= 999999999999.9999",
     description: "a valid money amount: at most 4 decimal places, |amount| <= 999999999999.9999"
   })
 )
@@ -42,4 +43,12 @@ export const equals = (a: Amount, b: Amount): boolean => BigDecimal.equals(a, b)
 
 export const format = (a: Amount): string => BigDecimal.format(a)
 
-export const isNegative = (a: Amount): boolean => BigDecimal.format(a).startsWith("-")
+export const isNegative = (a: Amount): boolean => BigDecimal.isNegative(a)
+
+export const isPositive = (a: Amount): boolean => BigDecimal.isPositive(a)
+
+// Numeric ordering (never compare formatted strings: "9" > "10" as text).
+export const Order = BigDecimal.Order
+
+// Number of fractional digits actually carried (trailing zeros ignored).
+export const fractionDigits = (a: Amount): number => Math.max(BigDecimal.normalize(a).scale, 0)

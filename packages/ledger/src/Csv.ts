@@ -1,7 +1,12 @@
 import { Schema } from "effect"
+import * as Amount from "./Amount.ts"
+import { parseIsoDay } from "./Day.ts"
+import { MAX_LABEL_LENGTH } from "./Label.ts"
 
 // Minimal CSV parser: comma-separated, double-quoted fields with "" escapes.
-export const parseCsv = (text: string): ReadonlyArray<ReadonlyArray<string>> => {
+export const parseCsv = (input: string): ReadonlyArray<ReadonlyArray<string>> => {
+  // Bank exports often start with a UTF-8 byte order mark.
+  const text = input.startsWith("\uFEFF") ? input.slice(1) : input
   const rows: string[][] = []
   let row: string[] = []
   let field = ""
@@ -76,6 +81,45 @@ export const parseImportRows = (csv: string): CsvImportError | ReadonlyArray<Csv
       amount: amount.trim(),
       category: category !== undefined && category.trim() !== "" ? category.trim() : undefined
     })
+  }
+  return out
+}
+
+export interface ImportEntry {
+  readonly line: number
+  readonly date: Date
+  readonly description: string
+  readonly amount: Amount.Amount
+  readonly category: string
+}
+
+
+// Parses and validates every row before anything is posted, so a bad line
+// rejects the whole file instead of leaving a partial import behind.
+export const parseImportEntries = (csv: string): CsvImportError | ReadonlyArray<ImportEntry> => {
+  const rows = parseImportRows(csv)
+  if (rows instanceof CsvImportError) return rows
+  const out: ImportEntry[] = []
+  for (const row of rows) {
+    const date = parseIsoDay(row.date)
+    if (date === undefined) {
+      return new CsvImportError({ line: row.line, reason: `invalid date "${row.date}" (expected YYYY-MM-DD)` })
+    }
+    const amount = Schema.decodeUnknownOption(Amount.Amount)(row.amount)
+    if (amount._tag === "None") {
+      return new CsvImportError({ line: row.line, reason: `invalid amount "${row.amount}"` })
+    }
+    if (Amount.isZero(amount.value)) {
+      return new CsvImportError({ line: row.line, reason: "amount must be non-zero" })
+    }
+    if (row.description === "" || row.description.length > MAX_LABEL_LENGTH) {
+      return new CsvImportError({ line: row.line, reason: `description must be 1 to ${MAX_LABEL_LENGTH} characters` })
+    }
+    const category = row.category ?? "Uncategorized"
+    if (category.length > MAX_LABEL_LENGTH) {
+      return new CsvImportError({ line: row.line, reason: `category must be at most ${MAX_LABEL_LENGTH} characters` })
+    }
+    out.push({ line: row.line, date, description: row.description, amount: amount.value, category })
   }
   return out
 }

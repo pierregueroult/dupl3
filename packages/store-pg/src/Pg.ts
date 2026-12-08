@@ -1,15 +1,18 @@
 import { PgClient } from "@effect/sql-pg"
-import { Effect, Layer } from "effect"
+import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 
 // PostgreSQL is the authoritative store for financial records and accounts
-// (infos.md). Amounts are stored as `numeric` — exact decimals, never floats.
-export const PgLive = PgClient.layer({
-  host: process.env.PGHOST ?? "/tmp",
-  port: Number(process.env.PGPORT ?? 5433),
-  username: process.env.PGUSER ?? "postgres",
-  database: process.env.PGDATABASE ?? "dupl3"
-})
+// (infos.md). Amounts are stored as `numeric` - exact decimals, never floats.
+export const pgLayer = (database: string) =>
+  PgClient.layer({
+    host: process.env.PGHOST ?? "/tmp",
+    port: Number(process.env.PGPORT ?? 5433),
+    username: process.env.PGUSER ?? "postgres",
+    database
+  })
+
+export const PgLive = pgLayer(process.env.PGDATABASE ?? "dupl3")
 
 const statements = [
   `create table if not exists users (
@@ -18,11 +21,15 @@ const statements = [
     password_hash text not null,
     created_at timestamptz not null default now()
   )`,
-  `create table if not exists sessions (
-    token text primary key,
+  // Sessions are keyed by the SHA-256 of their bearer token. The former
+  // `sessions` table kept tokens in clear: it is dropped (users log in again).
+  `drop table if exists sessions`,
+  `create table if not exists auth_sessions (
+    token_hash text primary key,
     user_id text not null references users(id) on delete cascade,
     expires_at timestamptz not null
   )`,
+  `create index if not exists auth_sessions_expiry on auth_sessions (expires_at)`,
   `create table if not exists accounts (
     id text primary key,
     user_id text not null,
@@ -102,6 +109,15 @@ const statements = [
   // creates a duplicate entry.
   `alter table entries add column if not exists idempotency_key text`,
   `create unique index if not exists entries_user_idempotency on entries (user_id, idempotency_key) where idempotency_key is not null`,
+  // An entry is reversed at most once, and category names are unique per
+  // workspace (case-insensitive): concurrent requests cannot create twins.
+  `create unique index if not exists entries_user_reverses on entries (user_id, reverses) where reverses is not null`,
+  `create unique index if not exists categories_user_name on categories (user_id, lower(name))`,
+  // Every query is scoped to one workspace.
+  `create index if not exists accounts_user on accounts (user_id)`,
+  `create index if not exists entries_user_date on entries (user_id, date)`,
+  `create index if not exists recurring_payments_user on recurring_payments (user_id)`,
+  `create index if not exists loans_user on loans (user_id)`,
   // Amounts are bounded fixed-point: numeric(38,10) with at most 4 decimals
   // (matching the COBOL PIC S9(12)V9(4) arithmetic), so overflow or
   // over-precision is rejected by the database itself.
@@ -168,4 +184,3 @@ export const migrations = Effect.gen(function*() {
   }
 })
 
-export { PgLive as layer }

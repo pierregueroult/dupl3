@@ -5,7 +5,9 @@ PROGRAM-ID. SUMMARY.
 *>   P,accountId,amount (one per posting)
 *> Prints key,balance lines: assets, liabilities, equity, income (positive),
 *> expenses (positive) and netWorth (= assets + liabilities, liabilities being
-*> credit-negative). Deterministic fixed-point arithmetic.
+*> credit-negative). Deterministic fixed-point arithmetic. The third field is
+*> the type on A lines and the amount on P lines: it is wide enough for any
+*> amount ("-999999999999.9999" is 18 characters).
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
@@ -20,8 +22,7 @@ WORKING-STORAGE SECTION.
 01  WS-EOF                      PIC X VALUE "N".
 01  WS-TAG                      PIC X.
 01  WS-ACCT                     PIC X(64).
-01  WS-TYPE                     PIC X(16).
-01  WS-AMT-STR                  PIC X(64).
+01  WS-TYPE                     PIC X(64).
 01  WS-AMT                      PIC S9(12)V9(4).
 01  WS-COUNT                    PIC 9(4) COMP-5 VALUE 0.
 01  WS-I                        PIC 9(4) COMP-5.
@@ -36,7 +37,7 @@ WORKING-STORAGE SECTION.
         03  T-ID                PIC X(64).
         03  T-TYPE              PIC X.
 PROCEDURE DIVISION.
-    ACCEPT WS-FILE-NAME FROM COMMAND-LINE
+    ACCEPT WS-FILE-NAME FROM ARGUMENT-VALUE
     OPEN INPUT LEDGER-FILE
     PERFORM UNTIL WS-EOF = "Y"
         READ LEDGER-FILE
@@ -62,6 +63,11 @@ PROCEDURE DIVISION.
 HANDLE-LINE.
     UNSTRING LEDGER-REC DELIMITED BY "," INTO WS-TAG WS-ACCT WS-TYPE
     IF WS-TAG = "A"
+        IF WS-COUNT >= 1000
+            DISPLAY "too many accounts (max 1000)" UPON SYSERR
+            MOVE 2 TO RETURN-CODE
+            STOP RUN
+        END-IF
         ADD 1 TO WS-COUNT
         MOVE WS-ACCT TO T-ID(WS-COUNT)
         MOVE FUNCTION UPPER-CASE(WS-TYPE) TO WS-TYPE
@@ -80,13 +86,16 @@ HANDLE-LINE.
                    OR FUNCTION TRIM(WS-ACCT) = FUNCTION TRIM(T-ID(WS-I + 1))
             ADD 1 TO WS-I
         END-PERFORM
-        IF WS-I < WS-COUNT
-            EVALUATE T-TYPE(WS-I + 1)
-                WHEN "A" ADD WS-AMT TO T-ASSETS
-                WHEN "L" ADD WS-AMT TO T-LIAB
-                WHEN "Q" ADD WS-AMT TO T-EQUITY
-                WHEN "I" ADD WS-AMT TO T-INCOME
-                WHEN "X" ADD WS-AMT TO T-EXPENSE
-            END-EVALUATE
+        IF WS-I >= WS-COUNT
+            DISPLAY "posting on an undeclared account" UPON SYSERR
+            MOVE 4 TO RETURN-CODE
+            STOP RUN
         END-IF
+        EVALUATE T-TYPE(WS-I + 1)
+            WHEN "A" ADD WS-AMT TO T-ASSETS
+            WHEN "L" ADD WS-AMT TO T-LIAB
+            WHEN "Q" ADD WS-AMT TO T-EQUITY
+            WHEN "I" ADD WS-AMT TO T-INCOME
+            WHEN "X" ADD WS-AMT TO T-EXPENSE
+        END-EVALUATE
     END-IF.

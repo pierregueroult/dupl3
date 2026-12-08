@@ -89,3 +89,36 @@ test("COBOL balances agree with the TypeScript reference on random postings", as
     }
   }))
 })
+
+test("concurrent COBOL calls never read each other's input", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const calls = Array.from({ length: 12 }, (_, i) =>
+      cobol.balancesFromCsv(`acct-${i},${i + 1},0`).pipe(
+        Effect.map((rows) => ({ i, rows }))
+      ))
+    const results = yield* Effect.all(calls, { concurrency: "unbounded" })
+    for (const { i, rows } of results) {
+      expect(rows.map((r) => [r.accountId, Amount.format(r.balance)])).toEqual([[`acct-${i}`, String(i + 1)]])
+    }
+  }))
+})
+
+test("a crashing COBOL program is an error, never an empty result", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    // More distinct accounts than balances.cob's table holds: it stops with
+    // a non-zero exit code before printing anything.
+    const csv = Array.from({ length: 1001 }, (_, i) => `acct-${i},1,0`).join("\n")
+    const error = yield* Effect.flip(cobol.balancesFromCsv(csv))
+    expect(error._tag).toBe("CobolError")
+  }))
+})
+
+test("summary keeps every digit of the largest amounts", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const totals = yield* cobol.summary("A,a,Asset\nA,l,Liability\nP,a,-123456789012.1234\nP,l,123456789012.1234")
+    expect(Amount.format(totals.assets)).toBe("-123456789012.1234")
+  }))
+})

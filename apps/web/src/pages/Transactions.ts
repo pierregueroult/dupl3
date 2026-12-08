@@ -1,19 +1,11 @@
 import { format as formatAmount } from "@dupl3/ledger"
-import { Effect, Schema } from "effect"
+import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import {
-  DoExportCsv,
-  DoExportJson,
-  DoImportCsv,
-  DoPostEntry,
-  DoReverse,
-  LoadCategories,
-  LoadEntries,
-  LoadOverview,
-  MutationMessage
-} from "../queries.ts"
+import { DoExportCsv, DoExportJson, DoImportCsv, DoPostEntry, DoReverse } from "../commands.ts"
+import { buildPostings } from "../entryForm.ts"
+import { LoadCategories, LoadEntries, LoadOverview } from "../queries.ts"
 
 const TransactionsMessage = UiSchema.TaggedEnum({
   UpdatedEntryDate: { value: Schema.String },
@@ -43,6 +35,8 @@ const TransactionsModel = Schema.Struct({
   entryAccountId: Schema.String,
   entryOtherAccountId: Schema.String,
   entryCategoryId: Schema.String,
+  // One key per filled-in form: submitting it twice posts one entry.
+  entryKey: Schema.String,
   importAccountId: Schema.String
 })
 
@@ -75,6 +69,7 @@ const TransactionsDef = Html.component({
     entryAccountId: "",
     entryOtherAccountId: "",
     entryCategoryId: "",
+    entryKey: crypto.randomUUID(),
     importAccountId: ""
   }),
   update: {
@@ -88,30 +83,21 @@ const TransactionsDef = Html.component({
     SubmittedEntry: ($) => {
       const m = $.model
       const categories = AsyncResult.isSuccess($.queries.categories) ? $.queries.categories.value : []
-      const category = categories.find((c) => c.id === m.entryCategoryId)
-      const counterpart = category !== undefined ? category.accountId : m.entryOtherAccountId
-      // Ordinary operations never require the user to enter debits/credits:
-      // the balanced double-entry postings are built here.
-      const postings =
-        m.entryKind === "transfer"
-          ? [
-              { accountId: m.entryOtherAccountId, amount: m.entryAmount },
-              { accountId: m.entryAccountId, amount: `-${m.entryAmount}` }
-            ]
-          : m.entryKind === "income"
-            ? [
-                { accountId: m.entryAccountId, amount: m.entryAmount },
-                { accountId: counterpart, amount: `-${m.entryAmount}` }
-              ]
-            : [
-                { accountId: counterpart, amount: m.entryAmount },
-                { accountId: m.entryAccountId, amount: `-${m.entryAmount}` }
-              ]
+      const category = m.entryKind === "transfer" ? undefined : categories.find((c) => c.id === m.entryCategoryId)
+      const built = buildPostings({
+        kind: m.entryKind,
+        amount: m.entryAmount,
+        accountId: m.entryAccountId,
+        otherAccountId: m.entryOtherAccountId,
+        categoryAccountId: category?.accountId
+      })
+      if (built._tag === "Invalid") return $.evolve({ notice: `Error: ${built.reason}` })
       return $.run(DoPostEntry.make({
         date: m.entryDate,
-        description: m.entryDescription,
-        categoryId: m.entryCategoryId === "" ? undefined : m.entryCategoryId,
-        postings
+        description: m.entryDescription.trim(),
+        categoryId: category?.id,
+        postings: built.postings,
+        idempotencyKey: m.entryKey
       }))
     },
     ReversedEntry: ($, { entryId }) => $.run(DoReverse.make({ entryId })),
@@ -124,7 +110,8 @@ const TransactionsDef = Html.component({
         notice,
         refresh: $.model.refresh + 1,
         entryDescription: "",
-        entryAmount: ""
+        entryAmount: "",
+        entryKey: crypto.randomUUID()
       }),
     FailedAction: ($, { reason }) => $.evolve({ notice: `Error: ${reason}` })
   },
@@ -137,12 +124,12 @@ const TransactionsDef = Html.component({
         .value(selected)
         .on("change", ({ value }) => onChange(value))
         .children(
-          h.option.attr("value", "").attr("disabled", "true").children("— account —"),
+          h.option.attr("value", "").attr("disabled", "true").children("- account -"),
           ...accounts.map((a) => h.option.attr("value", a.id).children(`${a.name} (${a.type})`))
         )
     return h.div(
       h.h1("Transactions"),
-      model.notice !== null && h.p.attr("role", "status").children(model.notice),
+      model.notice !== null && h.p.attr("role", "status").attr("aria-live", "polite").children(model.notice),
       h.h2("Record an operation"),
       h.form.on("submit", TransactionsMessage.SubmittedEntry()).children(
         h.input
@@ -156,7 +143,7 @@ const TransactionsDef = Html.component({
           .value(model.entryDescription)
           .on("input", ({ value }) => TransactionsMessage.UpdatedEntryDescription({ value })),
         h.input
-          .attr("placeholder", "Amount (EUR)")
+          .attr("placeholder", "Amount (EUR), e.g. 12.50")
           .attr("required", "true")
           .attr("inputmode", "decimal")
           .value(model.entryAmount)
@@ -173,10 +160,11 @@ const TransactionsDef = Html.component({
         model.entryKind === "transfer"
           ? accountOptions(model.entryOtherAccountId, (value) => TransactionsMessage.UpdatedEntryOtherAccount({ value }))
           : h.select
+            .attr("required", "true")
             .value(model.entryCategoryId)
             .on("change", ({ value }) => TransactionsMessage.UpdatedEntryCategory({ value }))
             .children(
-              h.option.attr("value", "").children("— no category —"),
+              h.option.attr("value", "").attr("disabled", "true").children("- category -"),
               ...categories.map((c) => h.option.attr("value", c.id).children(c.name))
             ),
         h.button.disabled(h.isRunning(DoPostEntry)).children("Post entry")
@@ -205,7 +193,7 @@ const TransactionsDef = Html.component({
           h.ul.attr("aria-label", "Entries").children(
             value.map((entry) =>
               h.li.key(entry.id).children(
-                `${entry.reconciled ? "✓ " : ""}${entry.date.toISOString().slice(0, 10)} — ${entry.description} — ${entry.postings.map((p) => formatAmount(p.amount)).join(" / ")}`,
+                `${entry.reconciled ? "✓ " : ""}${entry.date.toISOString().slice(0, 10)} - ${entry.description} - ${entry.postings.map((p) => formatAmount(p.amount)).join(" / ")}`,
                 entry.reverses === undefined
                   ? h.button
                     .attr("type", "button")

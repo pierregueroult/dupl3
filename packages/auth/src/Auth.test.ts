@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { Auth } from "./Auth.ts"
+import { Auth, hashToken } from "./Auth.ts"
+import { makeMemoryAuthRepository } from "./MemoryAuthRepository.ts"
 
 const withAuth = <A, E>(effect: Effect.Effect<A, E, Auth>) =>
   Effect.runPromise(effect.pipe(Effect.provide(Auth.layerMemory)))
@@ -59,5 +60,36 @@ test("passwords are stored hashed, not in clear", async () => {
     // login with the clear password works, proving hash+verify round-trip
     const { token } = yield* auth.login({ email: "a@b.co", password: "password123" })
     expect((yield* auth.authenticate(token)).email).toBe("a@b.co")
+  }))
+})
+
+test("expired sessions are rejected", async () => {
+  await withAuth(Effect.gen(function*() {
+    const repository = yield* makeMemoryAuthRepository
+    const auth = yield* Auth.make(repository)
+    const { user } = yield* auth.register({ email: "a@b.co", password: "password123" })
+    yield* repository.insertSession({ tokenHash: hashToken("old"), userId: user.id, expiresAt: new Date(Date.now() - 1) })
+    const error = yield* Effect.flip(auth.authenticate("old"))
+    expect(error._tag).toBe("Unauthorized")
+  }))
+})
+
+test("tokens are stored hashed: the stored value does not authenticate", async () => {
+  await withAuth(Effect.gen(function*() {
+    const repository = yield* makeMemoryAuthRepository
+    const auth = yield* Auth.make(repository)
+    const { token } = yield* auth.register({ email: "a@b.co", password: "password123" })
+    expect(yield* repository.findSessionUser(token, new Date())).toBeUndefined()
+    expect(yield* repository.findSessionUser(hashToken(token), new Date())).toBeDefined()
+  }))
+})
+
+test("concurrent registrations of one email create one account", async () => {
+  await withAuth(Effect.gen(function*() {
+    const auth = yield* Auth
+    const attempt = Effect.result(auth.register({ email: "race@b.co", password: "password123" }))
+    const results = yield* Effect.all([attempt, attempt, attempt], { concurrency: "unbounded" })
+    expect(results.filter((r) => r._tag === "Success").length).toBe(1)
+    expect((yield* auth.listUsers).length).toBe(1)
   }))
 })

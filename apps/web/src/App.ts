@@ -1,17 +1,35 @@
-import { Schema } from "effect"
-import { Head, Router, UiSchema } from "effect/ui"
+import { Effect, Schema } from "effect"
+import { Command, Component, Head, Router, UiSchema } from "effect/ui"
 import { Html, HtmlHead } from "effect/ui/html"
-import { Home } from "./pages/Home.ts"
+import { clearToken, makeApi } from "./api.ts"
 import { AccountsPage } from "./pages/Accounts.ts"
-import { TransactionsPage } from "./pages/Transactions.ts"
+import { Home } from "./pages/Home.ts"
 import { LoginPage } from "./pages/Login.ts"
+import { TransactionsPage } from "./pages/Transactions.ts"
 import { AppRoute } from "./routes.ts"
 
+const Nav = Router.navigable(AppRoute)
+
 export const AppMessage = UiSchema.TaggedEnum({
-  ChangedRoute: { route: AppRoute }
+  ChangedRoute: { route: AppRoute },
+  ClickedLogOut: {},
+  LoggedOut: {}
 })
 
-export const App = Html.component({
+// Ends the session on the server (best effort) and forgets the token.
+class DoLogOut extends Command.Service<DoLogOut>()("app/DoLogOut", {
+  args: {},
+  success: AppMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) => () =>
+    api.postEmpty("/auth/logout").pipe(
+      Effect.ignore,
+      Effect.andThen(Effect.sync(clearToken)),
+      Effect.as(AppMessage.LoggedOut())
+    )))
+}
+
+const AppDef = Html.component({
   name: "App",
   props: Schema.Struct({ route: AppRoute }),
   model: Schema.Struct({ route: AppRoute }),
@@ -19,7 +37,9 @@ export const App = Html.component({
 }).make({
   init: ($) => ({ route: $.props.route }),
   update: {
-    ChangedRoute: ($, { route }) => $.evolve({ route })
+    ChangedRoute: ($, { route }) => $.evolve({ route }),
+    ClickedLogOut: ($) => $.run(DoLogOut.make({})),
+    LoggedOut: ($) => $.run(Nav.Login.push().pipe(Command.asNoop))
   },
   subscriptions: ({ model }) => [
     Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route }))
@@ -30,12 +50,16 @@ export const App = Html.component({
   ],
   view: (h, { route }) =>
     h.div(
-      h.header(
-        h.a.attr("href", AppRoute.Index.href()).children("Dupl3"),
-        " · ",
-        h.a.attr("href", AppRoute.Accounts.href()).children("Accounts"),
-        " · ",
-        h.a.attr("href", AppRoute.Transactions.href()).children("Transactions")
+      route._tag !== "Login" && h.header(
+        h.nav.attr("aria-label", "Main").children(
+          h.a.attr("href", AppRoute.Index.href()).children("Dupl3"),
+          " · ",
+          h.a.attr("href", AppRoute.Accounts.href()).children("Accounts"),
+          " · ",
+          h.a.attr("href", AppRoute.Transactions.href()).children("Transactions"),
+          " · ",
+          h.button.attr("type", "button").on("click", AppMessage.ClickedLogOut()).children("Log out")
+        )
       ),
       h.main(
         AppRoute.match(route, {
@@ -48,3 +72,5 @@ export const App = Html.component({
       )
     )
 })
+
+export const App = Component.provide(AppDef, DoLogOut.layer)

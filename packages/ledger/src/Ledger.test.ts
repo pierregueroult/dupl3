@@ -5,7 +5,7 @@ import * as Amount from "./Amount.ts"
 import { Ledger } from "./Ledger.ts"
 import { Cobol } from "./Cobol.ts"
 import { advanceMonth } from "./Recurring.ts"
-import type { Account } from "./Account.ts"
+import { installmentDueDate } from "./Loan.ts"
 
 const withLedger = <A, E>(effect: Effect.Effect<A, E, Ledger | Cobol>) =>
   Effect.runPromise(
@@ -152,17 +152,33 @@ test("categories: create, list, duplicate rejected", async () => {
 
 test("posting an entry with an unknown category is rejected", async () => {
   await withLedger(Effect.gen(function*() {
-    const { ledger, checking } = yield* setup
+    const { ledger, checking, savings } = yield* setup
     const error = yield* Effect.flip(ledger.post({
       date: new Date("2026-12-06"),
       description: "x",
       categoryId: "nope",
       postings: [
         { accountId: checking.id, amount: Amount.fromString("1") },
-        { accountId: checking.id, amount: Amount.fromString("-1") }
+        { accountId: savings.id, amount: Amount.fromString("-1") }
       ]
     }))
     expect(error._tag).toBe("UnknownCategory")
+  }))
+})
+
+test("an account may appear only once per entry", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, expense } = yield* setup
+    const error = yield* Effect.flip(ledger.post({
+      date: new Date("2026-12-06"),
+      description: "x",
+      postings: [
+        { accountId: checking.id, amount: Amount.fromString("1") },
+        { accountId: checking.id, amount: Amount.fromString("1") },
+        { accountId: expense.id, amount: Amount.fromString("-2") }
+      ]
+    }))
+    expect(error._tag).toBe("InvalidEntry")
   }))
 })
 
@@ -176,7 +192,7 @@ test("importCsv turns statement rows into balanced categorized entries", async (
       "2026-12-03,Coffee,-3.50"
     ].join("\n")
     const result = yield* ledger.importCsv({ accountId: checking.id, csv })
-    expect(result.imported).toBe(3)
+    expect(result.count).toBe(3)
     const entries = yield* ledger.listEntries
     expect(entries.length).toBe(3)
     const grocery = entries[1]!
@@ -317,11 +333,11 @@ test("recurring: processRecurring posts every due date once and advances nextDat
     const r = yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("-800"), accountId: checking.id, categoryId: food.id, dayOfMonth: 15 })
     const now = new Date(Date.UTC(2027, 1, 20)) // 2027-02-20
     const result = yield* ledger.processRecurring(now)
-    expect(result.processed).toBe(3) // 2026-12-15, 2027-01-15, 2027-02-15
+    expect(result.count).toBe(3) // 2026-12-15, 2027-01-15, 2027-02-15
     expect(result.entries.every((e) => e.description === "Rent")).toBe(true)
     // idempotent: nothing due anymore
     const again = yield* ledger.processRecurring(now)
-    expect(again.processed).toBe(0)
+    expect(again.count).toBe(0)
     const after = (yield* ledger.listRecurring).find((x) => x.id === r.id)!
     expect(after.nextDate.toISOString()).toBe("2027-03-15T00:00:00.000Z")
     // balances reflect the posted entries
@@ -382,12 +398,21 @@ test("loan: processLoans posts due installments, reduces the debt, is idempotent
   await withLedger(Effect.gen(function*() {
     const { ledger, checking } = yield* setup
     const loan = yield* ledger.createLoan({ name: "Car", principal: Amount.fromString("10000"), annualRate: Amount.fromString("0.06"), months: 12, accountId: checking.id })
-    const now = advanceMonth(loan.startDate, 3) // 3 installments due
-    const result = yield* ledger.processLoans(now)
-    expect(result.processed).toBe(3)
+    // Installments fall due monthly on the drawing's day: one millisecond
+    // before the 3rd due date only 2 are due, at the 3rd due date 3 are.
+    const third = installmentDueDate(loan.startDate, 3)
+    const early = yield* ledger.processLoans(new Date(third.getTime() - 1))
+    expect(early.count).toBe(2)
+    const now = third
+    const rest = yield* ledger.processLoans(now)
+    expect(rest.count).toBe(1)
+    const result = { entries: [...early.entries, ...rest.entries] }
+    const months = result.entries.map((e) => e.date.getUTCFullYear() * 12 + e.date.getUTCMonth())
+    const startMonth = loan.startDate.getUTCFullYear() * 12 + loan.startDate.getUTCMonth()
+    expect(months).toEqual([startMonth + 1, startMonth + 2, startMonth + 3])
     expect((yield* ledger.listLoans)[0]!.paidMonths).toBe(3)
     const again = yield* ledger.processLoans(now)
-    expect(again.processed).toBe(0)
+    expect(again.count).toBe(0)
     const balances = yield* ledger.balances
     const byId = new Map(balances.map((b) => [b.accountId, Amount.format(b.balance)]))
     // dette = -10000 + 3 * 833.33 (capital remboursé)
@@ -418,15 +443,16 @@ test("spendingByCategory returns non-zero category totals for the month (COBOL)"
 test("balances are exact for amounts that break floats", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking, expense } = yield* setup
-    yield* ledger.post({
-      date: new Date("2026-12-06"),
-      description: "Float trap",
-      postings: [
-        { accountId: checking.id, amount: Amount.fromString("0.1") },
-        { accountId: checking.id, amount: Amount.fromString("0.2") },
-        { accountId: expense.id, amount: Amount.fromString("-0.3") }
-      ]
-    })
+    for (const amount of ["0.1", "0.2"]) {
+      yield* ledger.post({
+        date: new Date("2026-12-06"),
+        description: "Float trap",
+        postings: [
+          { accountId: checking.id, amount: Amount.fromString(amount) },
+          { accountId: expense.id, amount: Amount.negate(Amount.fromString(amount)) }
+        ]
+      })
+    }
     const balances = yield* ledger.balances
     const checkingBalance = balances.find((b) => b.accountId === checking.id)!
     expect(Amount.format(checkingBalance.balance)).toBe("0.3")
@@ -491,5 +517,95 @@ test("milestone 01 acceptance scenario", async () => {
       const v = yield* cobol.validateEntry({ id: e.id, postings: e.postings.map((p) => ({ accountId: p.accountId, amount: Amount.format(p.amount) })) })
       expect(v.status).toBe("OK")
     }
+  }))
+})
+
+test("importCsv is all-or-nothing and only accepts strict YYYY-MM-DD dates", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    for (const [bad, reason] of [
+      ["2026-02-31,Ghost,-1", "invalid date"],
+      ["03/04/2026,Ambiguous,-1", "invalid date"],
+      ["2026-12-02,Too precise,-1.23456", "invalid amount"],
+      ["2026-12-02,Zero,0", "non-zero"]
+    ] as const) {
+      const csv = ["date,description,amount", "2026-12-01,Fine,-10", bad].join("\n")
+      const error = yield* Effect.flip(ledger.importCsv({ accountId: checking.id, csv }))
+      expect(error._tag).toBe("CsvImportError")
+      if (error._tag === "CsvImportError") {
+        expect(error.line).toBe(3)
+        expect(error.reason).toContain(reason)
+      }
+    }
+    // The valid first line of each rejected file was not posted.
+    expect((yield* ledger.listEntries).length).toBe(0)
+    // A byte order mark before the header is tolerated.
+    const ok = yield* ledger.importCsv({ accountId: checking.id, csv: "﻿date,description,amount\n2026-12-01,Fine,-10" })
+    expect(ok.count).toBe(1)
+    expect((yield* ledger.listEntries).length).toBe(1)
+  }))
+})
+
+test("concurrent submissions with the same idempotency key post one entry", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, expense } = yield* setup
+    const submit = ledger.post({
+      date: new Date("2026-12-06"),
+      description: "Once",
+      idempotencyKey: "op-1",
+      postings: [
+        { accountId: checking.id, amount: Amount.fromString("-5") },
+        { accountId: expense.id, amount: Amount.fromString("5") }
+      ]
+    })
+    const results = yield* Effect.all([submit, submit, submit], { concurrency: "unbounded" })
+    expect(new Set(results.map((e) => e.id)).size).toBe(1)
+    expect((yield* ledger.listEntries).length).toBe(1)
+  }))
+})
+
+test("concurrent recurring runs never double-post an occurrence", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const rent = yield* ledger.createCategory({ name: "Rent", accountType: "Expense", currency: "EUR" })
+    const payment = yield* ledger.addRecurring({ description: "Rent", amount: Amount.fromString("-850"), accountId: checking.id, categoryId: rent.id, dayOfMonth: 5 })
+    const now = advanceMonth(payment.nextDate, 5)
+    const runs = yield* Effect.all([ledger.processRecurring(now), ledger.processRecurring(now)], { concurrency: "unbounded" })
+    const entries = yield* ledger.listEntries
+    expect(entries.length).toBe(2)
+    expect(runs[0]!.count + runs[1]!.count).toBe(2)
+  }))
+})
+
+test("loan: principal and rate that amortize.cob would truncate are rejected", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const make = (principal: string, annualRate: string) =>
+      Effect.flip(ledger.createLoan({ name: "x", principal: Amount.fromString(principal), annualRate: Amount.fromString(annualRate), months: 12, accountId: checking.id }))
+    expect((yield* make("100.123", "0.05"))._tag).toBe("InvalidLoan")
+    expect((yield* make("100", "5"))._tag).toBe("InvalidLoan")
+    expect((yield* make("100", "-0.01"))._tag).toBe("InvalidLoan")
+    expect((yield* make("100", "0.0000001"))._tag).toBe("InvalidLoan")
+    // Nothing was created by the rejected loans.
+    expect((yield* ledger.listAccounts).length).toBe(4)
+  }))
+})
+
+test("spendingByCategory sorts by amount, not by text", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const csv = ["2026-12-01,a,-9,Small", "2026-12-01,b,-10,Big", "2026-12-01,c,-100,Huge"].join("\n")
+    yield* ledger.importCsv({ accountId: checking.id, csv })
+    const spending = yield* ledger.spendingByCategory("2026-12")
+    expect(spending.map((c) => c.name)).toEqual(["Huge", "Big", "Small"])
+  }))
+})
+
+test("forecast clamps day 31 to each month's real length", async () => {
+  await withLedger(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const rows = yield* cobol.forecastFromCsv("R,acc,-1,31,2026-02-28", "2026-03-30")
+    // The March occurrence falls on the 31st, after the until date.
+    expect(rows.map((r) => r.month)).toEqual(["2026-02"])
   }))
 })

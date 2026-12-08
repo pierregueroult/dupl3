@@ -1,18 +1,15 @@
-import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Amount, fromString } from "./Amount.ts"
 import type { AmortLine } from "./Loan.ts"
+import type { AccountBalance } from "./Reports.ts"
 
 export class CobolError extends Schema.TaggedError<CobolError>()("CobolError", {
   reason: Schema.String
 }) {}
 
-export interface AccountBalance {
-  readonly accountId: string
-  readonly balance: Amount
-}
-
-export interface Summary {
+// Totals by account type, as computed by summary.cob.
+export interface AccountTypeTotals {
   readonly assets: Amount
   readonly liabilities: Amount
   readonly equity: Amount
@@ -59,7 +56,7 @@ export class Cobol extends Context.Service<Cobol, {
     csv: string,
     flagFilter?: string
   ) => Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
-  readonly summary: (ledgerFile: string) => Effect.Effect<Summary, CobolError>
+  readonly summary: (ledgerFile: string) => Effect.Effect<AccountTypeTotals, CobolError>
   readonly spendingFromCsv: (
     csv: string,
     month: string
@@ -82,13 +79,32 @@ export class Cobol extends Context.Service<Cobol, {
       const path = yield* Path.Path
 
       const cobolDir = new URL("../cobol", import.meta.url).pathname
-      const dir = yield* fs.makeTempDirectory()
+      const dir = yield* fs.makeTempDirectoryScoped()
       const bin = (name: string) => path.join(dir, name)
 
-      const compile = (source: string, target: string) =>
-        spawner.string(ChildProcess.make("cobc", ["-x", "-free", "-o", target, path.join(cobolDir, source)])).pipe(
-          Effect.mapError((error) => new CobolError({ reason: `cobc ${source} failed: ${error.message}` }))
+      // Runs a process to completion and returns its stdout lines. A non-zero
+      // exit code is a failure: a crashed COBOL program must never be read as
+      // an empty (all-zero) result.
+      const runToCompletion = (command: ReturnType<typeof ChildProcess.make>, label: string) =>
+        Effect.scoped(Effect.gen(function*() {
+          const handle = yield* spawner.spawn(command)
+          const [stdout, stderr, code] = yield* Effect.all([
+            Stream.runCollect(Stream.splitLines(Stream.decodeText(handle.stdout))),
+            Stream.mkString(Stream.decodeText(handle.stderr)),
+            handle.exitCode
+          ], { concurrency: "unbounded" })
+          if (code !== 0) {
+            return yield* new CobolError({ reason: `${label} exited with code ${code}: ${stderr.trim().slice(0, 500)}` })
+          }
+          return stdout
+        })).pipe(
+          Effect.mapError((error) =>
+            error instanceof CobolError ? error : new CobolError({ reason: `${label} failed: ${error.message}` })
+          )
         )
+
+      const compile = (source: string, target: string) =>
+        runToCompletion(ChildProcess.make("cobc", ["-x", "-free", "-o", target, path.join(cobolDir, source)]), `cobc ${source}`)
       yield* compile("validate.cob", bin("validate"))
       yield* compile("balances.cob", bin("balances"))
       yield* compile("summary.cob", bin("summary"))
@@ -100,31 +116,48 @@ export class Cobol extends Context.Service<Cobol, {
       // failures become CobolError; a subprocess that hangs is interrupted
       // after the timeout and reported as a CobolError too.
       const run = (command: ReturnType<typeof ChildProcess.make>) =>
-        spawner.lines(command).pipe(
+        runToCompletion(command, "COBOL process").pipe(
           Effect.timeoutOrElse({
             duration: "10 seconds",
             orElse: () => Effect.fail(new CobolError({ reason: "COBOL subprocess timed out" }))
-          }),
-          Effect.mapError((error) =>
-            error instanceof CobolError ? error : new CobolError({ reason: `COBOL process failed: ${error.message}` })
-          )
+          })
         )
+
+      // Every call writes its own input file: a fixed name shared by concurrent
+      // requests would let one user's postings be computed (and returned) for
+      // another. The file is removed once the program has run.
+      const withInputFile = <A>(
+        content: string,
+        use: (file: string) => Effect.Effect<A, CobolError>
+      ): Effect.Effect<A, CobolError> =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => path.join(dir, `${crypto.randomUUID()}.txt`)).pipe(
+            Effect.tap((file) => fs.writeFileString(file, content)),
+            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          ),
+          use,
+          (file) => fs.remove(file).pipe(Effect.ignore)
+        )
+
+      // COBOL output is parsed defensively: a malformed line is a CobolError,
+      // not a defect.
+      const parseOutput = <A>(parse: () => A): Effect.Effect<A, CobolError> =>
+        Effect.try({
+          try: parse,
+          catch: (error) => new CobolError({ reason: `unexpected COBOL output: ${String(error)}` })
+        })
 
       // Journal entry validation (validate.cob). Versioned input file:
       // `V1` / `ENTRY,<id>` / `POST,<accountId>,<amount>`… / `END`.
       const validateEntry = (entry: EntryInput) =>
         Effect.gen(function*() {
-          const file = path.join(dir, "entry.txt")
           const input = [
             "V1",
             `ENTRY,${entry.id}`,
             ...entry.postings.map((p) => `POST,${p.accountId},${p.amount}`),
             "END"
           ].join("\n")
-          yield* fs.writeFileString(file, input).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
-          )
-          const lines = yield* run(ChildProcess.make(bin("validate"), [file]))
+          const lines = yield* withInputFile(input, (file) => run(ChildProcess.make(bin("validate"), [file])))
           const record: Record<string, string> = {}
           for (const line of lines) {
             const trimmed = line.trim()
@@ -151,41 +184,39 @@ export class Cobol extends Context.Service<Cobol, {
       // restricts the balances to postings with that flag.
       const balancesFromCsv = (csv: string, flagFilter?: string) =>
         Effect.gen(function*() {
-          const file = path.join(dir, "postings.csv")
-          yield* fs.writeFileString(file, csv).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          const lines = yield* withInputFile(csv, (file) =>
+            run(ChildProcess.make(bin("balances"), flagFilter === undefined ? [file] : [file, flagFilter])))
+          return yield* parseOutput(() =>
+            lines
+              .filter((line) => line.trim() !== "")
+              .map((line) => {
+                const [accountId, amount] = line.split(",")
+                return { accountId: accountId!.trim(), balance: fromString(amount!.trim()) }
+              })
           )
-          const args = flagFilter === undefined ? [file] : [file, flagFilter]
-          const lines = yield* run(ChildProcess.make(bin("balances"), args))
-          return lines
-            .filter((line) => line.trim() !== "")
-            .map((line) => {
-              const [accountId, amount] = line.split(",")
-              return { accountId: accountId!.trim(), balance: fromString(amount!.trim()) }
-            })
         })
 
       // The combined ledger file: `A,accountId,type` lines then
       // `P,accountId,amount` lines.
       const summary = (ledgerFile: string) =>
         Effect.gen(function*() {
-          const file = path.join(dir, "ledger.csv")
-          yield* fs.writeFileString(file, ledgerFile).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
-          )
-          const lines = yield* run(ChildProcess.make(bin("summary"), [file]))
-          const values = new Map<string, Amount>()
-          for (const line of lines) {
-            const [key, value] = line.split(",")
-            if (key !== undefined && value !== undefined && value.trim() !== "") {
-              values.set(key.trim(), fromString(value.trim()))
+          const lines = yield* withInputFile(ledgerFile, (file) => run(ChildProcess.make(bin("summary"), [file])))
+          const values = yield* parseOutput(() => {
+            const map = new Map<string, Amount>()
+            for (const line of lines) {
+              const [key, value] = line.split(",")
+              if (key !== undefined && value !== undefined && value.trim() !== "") {
+                map.set(key.trim(), fromString(value.trim()))
+              }
             }
+            return map
+          })
+          const keys = ["assets", "liabilities", "equity", "income", "expenses", "netWorth"] as const
+          const missing = keys.find((key) => !values.has(key))
+          if (missing !== undefined) {
+            return yield* new CobolError({ reason: `summary missing key "${missing}"` })
           }
-          const get = (key: string) => {
-            const v = values.get(key)
-            if (v === undefined) throw new CobolError({ reason: `summary missing key "${key}"` })
-            return v
-          }
+          const get = (key: typeof keys[number]): Amount => values.get(key) ?? fromString("0")
           return {
             assets: get("assets"),
             liabilities: get("liabilities"),
@@ -200,39 +231,35 @@ export class Cobol extends Context.Service<Cobol, {
       // by `month` (YYYY-MM).
       const spendingFromCsv = (csv: string, month: string) =>
         Effect.gen(function*() {
-          const file = path.join(dir, "spending.csv")
-          yield* fs.writeFileString(file, csv).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          const lines = yield* withInputFile(csv, (file) => run(ChildProcess.make(bin("spending"), [file, month])))
+          return yield* parseOutput(() =>
+            lines
+              .filter((line) => line.trim() !== "")
+              .map((line) => {
+                const [accountId, amount] = line.split(",")
+                return { accountId: accountId!.trim(), balance: fromString(amount!.trim()) }
+              })
           )
-          const lines = yield* run(ChildProcess.make(bin("spending"), [file, month]))
-          return lines
-            .filter((line) => line.trim() !== "")
-            .map((line) => {
-              const [accountId, amount] = line.split(",")
-              return { accountId: accountId!.trim(), balance: fromString(amount!.trim()) }
-            })
         })
 
       // Recurring payments: `R,accountId,amount,dayOfMonth,nextDate` lines,
       // projected month by month up to `until` (YYYY-MM-DD).
       const forecastFromCsv = (csv: string, until: string) =>
         Effect.gen(function*() {
-          const file = path.join(dir, "recurring.csv")
-          yield* fs.writeFileString(file, csv).pipe(
-            Effect.mapError((error) => new CobolError({ reason: `write failed: ${error.message}` }))
+          const lines = yield* withInputFile(csv, (file) => run(ChildProcess.make(bin("forecast"), [file, until])))
+          return yield* parseOutput(() =>
+            lines
+              .filter((line) => line.trim() !== "")
+              .map((line) => {
+                const [key, total] = line.split(",")
+                const [accountId, month] = key!.split("|")
+                return {
+                  accountId: accountId!.trim(),
+                  month: month!.trim(),
+                  total: fromString(total!.trim())
+                }
+              })
           )
-          const lines = yield* run(ChildProcess.make(bin("forecast"), [file, until]))
-          return lines
-            .filter((line) => line.trim() !== "")
-            .map((line) => {
-              const [key, total] = line.split(",")
-              const [accountId, month] = key!.split("|")
-              return {
-                accountId: accountId!.trim(),
-                month: month!.trim(),
-                total: fromString(total!.trim())
-              }
-            })
         })
 
       // Loan amortization schedule: `month,payment,interest,capital,balance`.
@@ -241,18 +268,20 @@ export class Cobol extends Context.Service<Cobol, {
           const lines = yield* run(
             ChildProcess.make(bin("amortize"), [principal, annualRate, String(months)])
           )
-          return lines
-            .filter((line) => line.trim() !== "")
-            .map((line) => {
-              const [month, payment, interest, capital, balance] = line.split(",")
-              return {
-                month: Number(month!.trim()),
-                payment: fromString(payment!.trim()),
-                interest: fromString(interest!.trim()),
-                capital: fromString(capital!.trim()),
-                balance: fromString(balance!.trim())
-              }
-            })
+          return yield* parseOutput(() =>
+            lines
+              .filter((line) => line.trim() !== "")
+              .map((line) => {
+                const [month, payment, interest, capital, balance] = line.split(",")
+                return {
+                  month: Number(month!.trim()),
+                  payment: fromString(payment!.trim()),
+                  interest: fromString(interest!.trim()),
+                  capital: fromString(capital!.trim()),
+                  balance: fromString(balance!.trim())
+                }
+              })
+          )
         })
 
       return Cobol.of({ validateEntry, balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, amortize })

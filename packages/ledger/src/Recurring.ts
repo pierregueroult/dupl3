@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Amount } from "./Amount.ts"
+import { Label } from "./Label.ts"
 
 // A recurring payment (subscription, rent, salary...). `amount` is the signed
 // movement on `accountId` (negative = money out). Each due date posts one
@@ -16,7 +17,7 @@ export const RecurringPayment = Schema.Struct({
 export type RecurringPayment = typeof RecurringPayment.Type
 
 export const NewRecurringPayment = Schema.Struct({
-  description: Schema.String,
+  description: Label,
   amount: Amount,
   accountId: Schema.String,
   categoryId: Schema.String,
@@ -42,6 +43,11 @@ export const nextOccurrence = (dayOfMonth: number, from: Date): Date => {
   const candidate = occurrence(dayOfMonth, y, m)
   return candidate.getTime() <= from.getTime() ? occurrence(dayOfMonth, y, m + 1) : candidate
 }
+
+// The idempotency key of one occurrence: processing the same due date twice
+// (concurrent runs, crash between post and bookkeeping) never double-posts.
+export const occurrenceKey = (paymentId: string, date: Date): string =>
+  `recurring:${paymentId}:${date.toISOString().slice(0, 10)}`
 
 // One month after `date`, clamped to `dayOfMonth`.
 export const advanceMonth = (date: Date, dayOfMonth: number): Date =>

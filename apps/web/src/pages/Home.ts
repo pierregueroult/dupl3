@@ -1,5 +1,5 @@
-import { format as formatAmount, zero as zeroAmount } from "@dupl3/ledger"
-import { BigDecimal, Effect, Schema } from "effect"
+import { format as formatAmount, type Loan, sum as sumAmounts, zero as zeroAmount } from "@dupl3/ledger"
+import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
@@ -11,8 +11,6 @@ import {
   LoadRecurring,
   LoadSpending,
   LoadSummary,
-  MutationMessage,
-  SummarySchema,
   currentMonth
 } from "../queries.ts"
 
@@ -22,14 +20,11 @@ interface BarItem {
   readonly value: string
 }
 
-const HomeMessage = UiSchema.TaggedEnum({
-  SucceededAction: { notice: Schema.String },
-  FailedAction: { reason: Schema.String }
-})
+// Read-only overview: writes happen on the Accounts and Transactions pages.
+const HomeMessage = UiSchema.TaggedEnum({})
 
 const HomeModel = Schema.Struct({
-  refresh: Schema.Number,
-  notice: Schema.NullOr(Schema.String)
+  refresh: Schema.Number
 })
 
 const HomeDef = Html.component({
@@ -67,12 +62,9 @@ const HomeDef = Html.component({
     }
   }
 }).make({
-  init: () => ({ refresh: 0, notice: null }),
-  update: {
-    SucceededAction: ($, { notice }) => $.evolve({ notice, refresh: $.model.refresh + 1 }),
-    FailedAction: ($, { reason }) => $.evolve({ notice: `Error: ${reason}` })
-  },
-  view: (h, model) => {
+  init: () => ({ refresh: 0 }),
+  update: {},
+  view: (h) => {
     // A pure-CSS bar chart: one bar per item, height proportional to its share
     // of the max. Percentages are display-only; amounts stay exact BigDecimals.
     const barChart = (items: ReadonlyArray<BarItem>) => {
@@ -94,7 +86,6 @@ const HomeDef = Html.component({
     }
     return h.div(
       h.h1("Overview"),
-      model.notice !== null && h.p.attr("role", "status").children(model.notice),
       AsyncResult.match(h.queries.summary, {
         onInitial: () => h.p("Loading…"),
         onFailure: () => h.p.attr("role", "alert").children("Couldn't load summary."),
@@ -103,10 +94,8 @@ const HomeDef = Html.component({
             h.h2("Financial overview"),
             h.p(`Net worth: ${formatAmount(value.netWorth)} EUR`),
             h.p(`Income: ${formatAmount(value.income)} · Expenses: ${formatAmount(value.expenses)}`),
-            h.ul.attr("aria-label", "Expenses by category").children(
-              value.byCategory
-                .filter((c) => c.name !== "Uncategorized" || true)
-                .map((c) => h.li.key(c.categoryId).children(`${c.name}: ${formatAmount(c.total)}`))
+            h.ul.attr("aria-label", "Totals by category").children(
+              value.byCategory.map((c) => h.li.key(c.categoryId).children(`${c.name}: ${formatAmount(c.total)}`))
             )
           )
       }),
@@ -126,7 +115,7 @@ const HomeDef = Html.component({
         }
       }),
       h.h2("Insights"),
-      h.h3(`Spending by category — ${currentMonth()}`),
+      h.h3(`Spending by category - ${currentMonth()}`),
       AsyncResult.match(h.queries.spending, {
         onInitial: () => h.p("Loading…"),
         onFailure: () => h.p.attr("role", "alert").children("Couldn't load spending."),
@@ -140,15 +129,16 @@ const HomeDef = Html.component({
         onInitial: () => h.p("Loading…"),
         onFailure: () => h.p.attr("role", "alert").children("Couldn't load forecast."),
         onSuccess: ({ value }) => {
-          const byMonth = new Map<string, string>()
+          const byMonth = new Map<string, typeof zeroAmount>()
           for (const f of value) {
             for (const p of f.projections) {
-              const prev = byMonth.get(p.month)
-              byMonth.set(p.month, prev === undefined ? formatAmount(p.balance) : sumAmounts(prev, formatAmount(p.balance)))
+              byMonth.set(p.month, sumAmounts(byMonth.get(p.month) ?? zeroAmount, p.balance))
             }
           }
           const items = [...byMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-          return items.length === 0 ? h.p("No projections.") : barChart(items.map(([month, balance]) => ({ key: month, label: month, value: balance })))
+          return items.length === 0
+            ? h.p("No projections.")
+            : barChart(items.map(([month, balance]) => ({ key: month, label: month, value: formatAmount(balance) })))
         }
       }),
       h.h2("Budgets"),
@@ -195,7 +185,7 @@ const HomeDef = Html.component({
             : h.ul.attr("aria-label", "Recurring payments").children(
                 value.map((r) =>
                   h.li.key(r.id).children(
-                    `${r.description}: ${formatAmount(r.amount)} — next ${r.nextDate.toISOString().slice(0, 10)} (day ${r.dayOfMonth})`
+                    `${r.description}: ${formatAmount(r.amount)} - next ${r.nextDate.toISOString().slice(0, 10)} (day ${r.dayOfMonth})`
                   )
                 )
               )
@@ -209,7 +199,7 @@ const HomeDef = Html.component({
             ? h.p("No loans yet.")
             : h.ul.attr("aria-label", "Loans").children(
                 value.map((loan) => {
-                  const remaining = loan.schedule[loan.paidMonths]?.balance ?? zeroAmount
+                  const remaining = remainingDebt(loan)
                   return h.li.key(loan.id).children(
                     `${loan.name}: ${formatAmount(remaining)} left (${loan.paidMonths}/${loan.months} paid) of ${formatAmount(loan.principal)} @ ${formatAmount(loan.annualRate)}`
                   )
@@ -230,6 +220,7 @@ export const Home = Component.provide(HomeDef, [
   LoadSpending.layer
 ])
 
-// Display-only addition of formatted amounts (the ledger itself never floats).
-const sumAmounts = (a: string, b: string): string =>
-  BigDecimal.format(BigDecimal.sum(BigDecimal.fromStringUnsafe(a), BigDecimal.fromStringUnsafe(b)))
+// What is still owed: the principal before the first installment, then the
+// balance left after the last paid one.
+const remainingDebt = (loan: Loan) =>
+  loan.paidMonths === 0 ? loan.principal : (loan.schedule[loan.paidMonths - 1]?.balance ?? zeroAmount)

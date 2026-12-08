@@ -1,4 +1,4 @@
-import { TOKEN_KEY } from "../api.ts"
+import { setToken } from "../api.ts"
 import { AppRoute } from "../routes.ts"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -41,14 +41,11 @@ class DoAuth extends Command.Service<DoAuth>()("auth/DoAuth", {
           Effect.flatMap((res) =>
             Effect.gen(function*() {
               if (res.status >= 400) {
-                const text = yield* Effect.tryPromise(async () => {
-                  const web = HttpClientResponse.toWeb(res)
-                  return web._tag === "Some" ? await web.value.text() : ""
-                })
-                return LoginMessage.FailedAuth({ reason: text })
+                const text = yield* Effect.orElseSucceed(res.text, () => "")
+                return LoginMessage.FailedAuth({ reason: text || `HTTP ${res.status}` })
               }
               const body = yield* HttpClientResponse.schemaBodyJson(AuthResult)(res)
-              localStorage.setItem(TOKEN_KEY, body.token)
+              setToken(body.token)
               return LoginMessage.SucceededAuth({ token: body.token })
             })
           ),
@@ -78,7 +75,7 @@ const LoginDef = Html.component({
     ToggledMode: ($) => $.evolve({ mode: $.model.mode === "login" ? "register" : "login", error: null }),
     SubmittedForm: ($) =>
       $.run(DoAuth.make({ email: $.model.email, password: $.model.password, mode: $.model.mode })),
-    SucceededAuth: ($) => $.run(Nav.Index.push().pipe(Command.asNoop)),
+    SucceededAuth: ($) => $.evolve({ password: "" }).run(Nav.Index.push().pipe(Command.asNoop)),
     FailedAuth: ($, { reason }) => $.evolve({ error: reason })
   },
   view: (h, model) =>
@@ -88,12 +85,14 @@ const LoginDef = Html.component({
         h.input
           .attr("type", "email")
           .attr("placeholder", "Email")
+          .attr("autocomplete", "email")
           .attr("required", "true")
           .value(model.email)
           .on("input", ({ value }) => LoginMessage.UpdatedEmail({ email: value })),
         h.input
           .attr("type", "password")
           .attr("placeholder", "Password (min 8 chars)")
+          .attr("autocomplete", model.mode === "login" ? "current-password" : "new-password")
           .attr("required", "true")
           .value(model.password)
           .on("input", ({ value }) => LoginMessage.UpdatedPassword({ password: value })),

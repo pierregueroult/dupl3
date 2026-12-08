@@ -16,7 +16,7 @@ export interface RefValidation {
 const AMOUNT_RE = /^-?\d+(\.\d+)?$/
 
 // Mirrors validate.cob: same accept rules (optional sign, digits, one dot,
-// max 4 fractional digits, max 13 integer digits) and the same statuses.
+// max 4 fractional digits, max 12 integer digits) and the same statuses.
 export const validateEntryRef = (
   postings: ReadonlyArray<{ readonly amount: string }>
 ): RefValidation => {
@@ -28,7 +28,7 @@ export const validateEntryRef = (
     const intDigits = (dot === -1 ? s : s.slice(0, dot)).replace("-", "").length
     const fracDigits = dot === -1 ? 0 : s.length - dot - 1
     if (fracDigits > Amount.MAX_SCALE) return { status: "INVALID_AMOUNT", postings: postings.length, reason: s }
-    if (intDigits > 13) return { status: "OVERFLOW", postings: postings.length, reason: s }
+    if (intDigits > 12) return { status: "OVERFLOW", postings: postings.length, reason: s }
     total = Amount.sum(total, Amount.fromString(s))
   }
   if (postings.length < 2) return { status: "INVALID_INPUT", postings: postings.length, reason: "needs at least two postings" }

@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Currency } from "./Account.ts"
+import { Label } from "./Label.ts"
 
 // A category is a named bucket backed by an Expense or Income account: in
 // double-entry, categorizing a transaction means posting to that account.
@@ -11,7 +12,7 @@ export const Category = Schema.Struct({
 export type Category = typeof Category.Type
 
 export const NewCategory = Schema.Struct({
-  name: Schema.String,
+  name: Label,
   accountType: Schema.Literals(["Expense", "Income"]),
   currency: Currency
 })
