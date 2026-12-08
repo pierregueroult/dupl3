@@ -31,6 +31,24 @@ import type { Workspace } from "./Workspace.ts"
 export type PostError = UnbalancedEntry | InvalidEntry | UnknownAccount | UnknownCategory | CobolError
 
 
+// Dated movements (`E,accountId,amount,date` forecast lines) of the
+// installments of a loan that are not posted yet and fall due by `until`:
+// the payment leaves the asset account, the capital reduces the debt and the
+// interest is an expense.
+export const loanMovements = (loan: Loan, until: Date): ReadonlyArray<string> =>
+  loan.schedule
+    .filter((line) => line.month > loan.paidMonths)
+    .map((line) => ({ line, due: installmentDueDate(loan.startDate, line.month) }))
+    .filter(({ due }) => due.getTime() <= until.getTime())
+    .flatMap(({ line, due }) => {
+      const day = formatIsoDay(due)
+      return [
+        `E,${loan.assetAccountId},${Amount.format(Amount.negate(line.payment))},${day}`,
+        `E,${loan.liabilityAccountId},${Amount.format(line.capital)},${day}`,
+        `E,${loan.interestAccountId},${Amount.format(line.interest)},${day}`
+      ]
+    })
+
 // Inputs of the COBOL programs, built from the stored postings.
 const balancesCsv = (postings: ReadonlyArray<PostingRecord>): string =>
   postings.map((p) => `${p.accountId},${Amount.format(p.amount)},${p.reconciled ? "1" : "0"}`).join("\n")
@@ -125,33 +143,62 @@ export class Ledger extends Context.Service<Ledger, {
           return category !== undefined ? Effect.succeed(category) : Effect.fail(new UnknownCategory({ categoryId }))
         })
 
-      // Checks an entry without writing it: structure and references first,
-      // then balance, amount syntax/scale and overflow by validate.cob.
-      const validateEntry = (entry: JournalEntry): Effect.Effect<void, PostError> =>
+      // Structure and references of one entry, against known ids.
+      const checkStructure = (
+        entry: JournalEntry,
+        accountIds: ReadonlySet<string>,
+        categoryIds: ReadonlySet<string>
+      ): InvalidEntry | UnknownAccount | UnknownCategory | undefined => {
+        if (entry.postings.length < 2) {
+          return new InvalidEntry({ entryId: entry.id, reason: "an entry needs at least two postings" })
+        }
+        if (new Set(entry.postings.map((p) => p.accountId)).size !== entry.postings.length) {
+          return new InvalidEntry({ entryId: entry.id, reason: "an account may appear only once per entry" })
+        }
+        const unknown = entry.postings.find((p) => !accountIds.has(p.accountId))
+        if (unknown !== undefined) return new UnknownAccount({ accountId: unknown.accountId })
+        if (entry.categoryId !== undefined && !categoryIds.has(entry.categoryId)) {
+          return new UnknownCategory({ categoryId: entry.categoryId })
+        }
+        return undefined
+      }
+
+      // Checks entries without writing them: structure and references in
+      // TypeScript, then balance, amount syntax/scale and overflow of every
+      // entry in a single validate.cob run. The first invalid entry fails.
+      const validateAgainst = (
+        entries: ReadonlyArray<JournalEntry>,
+        accountIds: ReadonlySet<string>,
+        categoryIds: ReadonlySet<string>
+      ): Effect.Effect<void, PostError> =>
         Effect.gen(function*() {
-          if (entry.postings.length < 2) {
-            return yield* new InvalidEntry({ entryId: entry.id, reason: "an entry needs at least two postings" })
+          for (const entry of entries) {
+            const invalid = checkStructure(entry, accountIds, categoryIds)
+            if (invalid !== undefined) return yield* invalid
           }
-          if (new Set(entry.postings.map((p) => p.accountId)).size !== entry.postings.length) {
-            return yield* new InvalidEntry({ entryId: entry.id, reason: "an account may appear only once per entry" })
-          }
-          const known = new Set((yield* repository.listAccounts).map((a) => a.id))
-          const unknown = entry.postings.find((p) => !known.has(p.accountId))
-          if (unknown !== undefined) return yield* new UnknownAccount({ accountId: unknown.accountId })
-          if (entry.categoryId !== undefined) yield* requireCategory(entry.categoryId)
-          const validation = yield* cobol.validateEntry({
+          const results = yield* cobol.validateEntries(entries.map((entry) => ({
             id: entry.id,
             postings: entry.postings.map((p) => ({ accountId: p.accountId, amount: Amount.format(p.amount) }))
-          })
-          if (validation.status === "UNBALANCED") {
-            return yield* new UnbalancedEntry({
-              entryId: entry.id,
-              difference: validation.difference ?? Amount.format(Amount.sumAll(entry.postings.map((p) => p.amount)))
-            })
+          })))
+          for (const [i, validation] of results.entries()) {
+            const entry = entries[i]!
+            if (validation.status === "UNBALANCED") {
+              return yield* new UnbalancedEntry({
+                entryId: entry.id,
+                difference: validation.difference ?? Amount.format(Amount.sumAll(entry.postings.map((p) => p.amount)))
+              })
+            }
+            if (validation.status !== "OK") {
+              return yield* new InvalidEntry({ entryId: entry.id, reason: validation.reason ?? validation.status })
+            }
           }
-          if (validation.status !== "OK") {
-            return yield* new InvalidEntry({ entryId: entry.id, reason: validation.reason ?? validation.status })
-          }
+        })
+
+      const validateEntry = (entry: JournalEntry): Effect.Effect<void, PostError> =>
+        Effect.gen(function*() {
+          const accountIds = new Set((yield* repository.listAccounts).map((a) => a.id))
+          const categoryIds = new Set((yield* repository.listCategories).map((c) => c.id))
+          return yield* validateAgainst([entry], accountIds, categoryIds)
         })
 
       const storeEntry = (entry: JournalEntry) =>
@@ -193,28 +240,62 @@ export class Ledger extends Context.Service<Ledger, {
         Effect.gen(function*() {
           const rows = parseImportEntries(input.csv)
           if (rows instanceof CsvImportError) return yield* rows
-          yield* requireAccount(input.accountId)
-          const prepared: JournalEntry[] = []
-          for (const row of rows) {
-            const category = yield* findOrCreateCategory(
-              row.category,
-              Amount.isNegative(row.amount) ? "Expense" : "Income",
-              "EUR"
-            )
-            const entry: JournalEntry = {
+          const account = yield* requireAccount(input.accountId)
+          const accounts = yield* repository.listAccounts
+          const categories = yield* repository.listCategories
+          // Categories are matched by name, case-insensitively. Missing ones
+          // are only planned here: nothing is written before every row is valid.
+          const byName = new Map(categories.map((c) => [c.name.toLowerCase(), c]))
+          const planned = new Map<string, { readonly category: Category; readonly account: Account }>()
+          const categoryFor = (name: string, amount: Amount.Amount): Category => {
+            const key = name.toLowerCase()
+            const known = byName.get(key) ?? planned.get(key)?.category
+            if (known !== undefined) return known
+            const accountId = crypto.randomUUID()
+            const category: Category = { id: crypto.randomUUID(), name, accountId }
+            planned.set(key, {
+              category,
+              account: { id: accountId, name, type: Amount.isNegative(amount) ? "Expense" : "Income", currency: account.currency }
+            })
+            return category
+          }
+          const entries = rows.map((row): JournalEntry => {
+            const category = categoryFor(row.category, row.amount)
+            return {
               id: crypto.randomUUID(),
               date: row.date,
               description: row.description,
               postings: [
-                { accountId: input.accountId, amount: row.amount },
+                { accountId: account.id, amount: row.amount },
                 { accountId: category.accountId, amount: Amount.negate(row.amount) }
               ],
               categoryId: category.id
             }
-            yield* validateEntry(entry)
-            prepared.push(entry)
+          })
+          const plannedList = [...planned.values()]
+          yield* validateAgainst(
+            entries,
+            new Set([...accounts.map((a) => a.id), ...plannedList.map((p) => p.account.id)]),
+            new Set([...categories.map((c) => c.id), ...plannedList.map((p) => p.category.id)])
+          )
+          // A concurrent request may have created a category with the same
+          // name meanwhile: the stored one is used instead of the planned one.
+          const replaced = new Map<string, Category>()
+          for (const { category, account: categoryAccount } of plannedList) {
+            const stored = (yield* repository.insertCategory(category, categoryAccount)).category
+            if (stored.id !== category.id) replaced.set(category.id, stored)
           }
-          const stored = Arr.isReadonlyArrayNonEmpty(prepared) ? yield* repository.insertEntries(prepared) : []
+          const finalEntries = entries.map((entry) => {
+            const stored = entry.categoryId !== undefined ? replaced.get(entry.categoryId) : undefined
+            if (stored === undefined) return entry
+            const plannedAccountId = entry.postings[1]!.accountId
+            return {
+              ...entry,
+              categoryId: stored.id,
+              postings: entry.postings.map((p) => p.accountId === plannedAccountId ? { ...p, accountId: stored.accountId } : p)
+            }
+          })
+          const stored = Arr.isReadonlyArrayNonEmpty(finalEntries) ? yield* repository.insertEntries(finalEntries) : []
           return { count: stored.length, entries: stored }
         })
 
@@ -289,15 +370,20 @@ export class Ledger extends Context.Service<Ledger, {
           return { count: created.length, entries: created }
         })
 
-      // Recurring payments projected month by month by COBOL, cumulated from
-      // each account's current balance.
+      // Recurring payments and the loan installments not yet posted,
+      // projected month by month by COBOL, cumulated from each account's
+      // current balance.
       const forecast = (until: Date) =>
         Effect.gen(function*() {
           const payments = yield* repository.listRecurring
+          const loans = yield* repository.listLoans
           const accounts = yield* repository.listAccounts
-          const csv = payments
-            .map((r) => `R,${r.accountId},${Amount.format(r.amount)},${r.dayOfMonth},${formatIsoDay(r.nextDate)}`)
-            .join("\n")
+          const csv = [
+            ...payments.map((r) =>
+              `R,${r.accountId},${Amount.format(r.amount)},${r.dayOfMonth},${formatIsoDay(r.nextDate)}`
+            ),
+            ...loans.flatMap((loan) => loanMovements(loan, until))
+          ].join("\n")
           const rows = yield* cobol.forecastFromCsv(csv, formatIsoDay(until))
           const current = new Map((yield* balances).map((b) => [b.accountId, b.balance]))
           const monthsByAccount = new Map<string, Map<string, Amount.Amount>>()
@@ -334,6 +420,11 @@ export class Ledger extends Context.Service<Ledger, {
           const invalid = validateNewLoan(input)
           if (invalid !== undefined) return yield* invalid
           const schedule = yield* cobol.amortize(Amount.format(input.principal), Amount.format(input.annualRate), input.months)
+          // A huge principal at an extreme rate gives installments beyond what
+          // an Amount (and a posting) can hold: refuse the loan up front.
+          if (schedule.some((line) => !Amount.isValidMoney(line.payment) || !Amount.isValidMoney(line.interest))) {
+            return yield* new InvalidLoan({ reason: "installments would exceed the largest supported amount" })
+          }
           const interestCategory = yield* findOrCreateCategory("Loan interest", "Expense", asset.currency)
           const liabilityAccount: Account = {
             id: crypto.randomUUID(),

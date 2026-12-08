@@ -1,17 +1,21 @@
 IDENTIFICATION DIVISION.
 PROGRAM-ID. VALIDATE.
-*> Versioned, deterministic journal-entry validation. Input file (arg 1):
-*>   V1
+*> Versioned, deterministic journal-entry validation, one or many entries per
+*> run. Input file (arg 1):
+*>   V2
 *>   ENTRY,<entryId>
 *>   POST,<accountId>,<amount>
 *>   ...
 *>   END
-*> Output on stdout:
-*>   V1
+*>   (more ENTRY ... END blocks)
+*> Output on stdout: "V2", then for every entry, in input order:
+*>   ENTRY <entryId>
 *>   STATUS OK|UNBALANCED|INVALID_AMOUNT|OVERFLOW|INVALID_INPUT
 *>   POSTINGS <n>
 *>   DIFF <amount>     (only when UNBALANCED)
 *>   REASON <text>     (only on errors)
+*> A missing or wrong version line, or a POST outside an entry, is a caller
+*> bug: the program exits with code 5 (its output must then be ignored).
 *> Pure computation: no database, no persistent state, fixed-point only.
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
@@ -28,6 +32,8 @@ WORKING-STORAGE SECTION.
 01  WS-LINE                     PIC X(512).
 01  WS-CMD                      PIC X(8).
 01  WS-ACCT                     PIC X(64).
+01  WS-ENTRY-ID                 PIC X(64).
+01  WS-IN-ENTRY                 PIC X VALUE "N".
 01  WS-AMT-STR                  PIC X(64).
 01  WS-AMT                      PIC S9(12)V9(4).
 01  WS-TOTAL                    PIC S9(17)V9(4) VALUE 0.
@@ -49,39 +55,26 @@ PROCEDURE DIVISION.
     OPEN INPUT ENTRY-FILE
     READ ENTRY-FILE
         AT END MOVE "Y" TO WS-EOF
-        NOT AT END
-            IF FUNCTION TRIM(ENTRY-REC) NOT = "V1"
-                MOVE "INVALID_INPUT" TO WS-STATUS
-                MOVE "bad version line" TO WS-REASON
-            END-IF
     END-READ
-    PERFORM UNTIL WS-EOF = "Y" OR WS-STATUS NOT = "OK"
+    IF WS-EOF = "Y" OR FUNCTION TRIM(ENTRY-REC) NOT = "V2"
+        PERFORM CALLER-BUG
+    END-IF
+    DISPLAY "V2"
+    PERFORM UNTIL WS-EOF = "Y"
         READ ENTRY-FILE
             AT END MOVE "Y" TO WS-EOF
             NOT AT END PERFORM HANDLE-LINE
         END-READ
     END-PERFORM
     CLOSE ENTRY-FILE
-    IF WS-STATUS = "OK"
-        IF WS-COUNT < 2
-            MOVE "INVALID_INPUT" TO WS-STATUS
-            MOVE "needs at least two postings" TO WS-REASON
-        ELSE
-            IF WS-TOTAL NOT = 0
-                MOVE "UNBALANCED" TO WS-STATUS
-            END-IF
-        END-IF
+    IF WS-IN-ENTRY = "Y"
+        PERFORM CALLER-BUG
     END-IF
-    DISPLAY "V1"
-    DISPLAY "STATUS " FUNCTION TRIM(WS-STATUS)
-    DISPLAY "POSTINGS " WS-COUNT
-    IF WS-STATUS = "UNBALANCED"
-        MOVE WS-TOTAL TO WS-DIFF
-        DISPLAY "DIFF " FUNCTION TRIM(WS-DIFF)
-    END-IF
-    IF WS-STATUS NOT = "OK" AND WS-STATUS NOT = "UNBALANCED"
-        DISPLAY "REASON " FUNCTION TRIM(WS-REASON)
-    END-IF
+    STOP RUN.
+
+CALLER-BUG.
+    DISPLAY "bad validate input (version line or ENTRY/END framing)" UPON SYSERR
+    MOVE 5 TO RETURN-CODE
     STOP RUN.
 
 HANDLE-LINE.
@@ -91,14 +84,42 @@ HANDLE-LINE.
     END-IF
     MOVE SPACES TO WS-CMD WS-ACCT WS-AMT-STR
     UNSTRING WS-LINE DELIMITED BY "," INTO WS-CMD WS-ACCT WS-AMT-STR
-    IF WS-CMD = "ENTRY" OR WS-CMD = "END"
-        EXIT PARAGRAPH
-    END-IF
-    IF WS-CMD NOT = "POST"
-        MOVE "INVALID_INPUT" TO WS-STATUS
-        MOVE "unknown command" TO WS-REASON
-        EXIT PARAGRAPH
-    END-IF
+    EVALUATE WS-CMD
+        WHEN "ENTRY"
+            IF WS-IN-ENTRY = "Y"
+                PERFORM CALLER-BUG
+            END-IF
+            MOVE "Y" TO WS-IN-ENTRY
+            MOVE WS-ACCT TO WS-ENTRY-ID
+            MOVE "OK" TO WS-STATUS
+            MOVE SPACES TO WS-REASON
+            MOVE 0 TO WS-TOTAL WS-COUNT
+        WHEN "END"
+            IF WS-IN-ENTRY NOT = "Y"
+                PERFORM CALLER-BUG
+            END-IF
+            PERFORM FINISH-ENTRY
+            MOVE "N" TO WS-IN-ENTRY
+        WHEN "POST"
+            IF WS-IN-ENTRY NOT = "Y"
+                PERFORM CALLER-BUG
+            END-IF
+            ADD 1 TO WS-COUNT
+            IF WS-STATUS = "OK"
+                PERFORM ADD-POSTING
+            END-IF
+        WHEN OTHER
+            IF WS-IN-ENTRY NOT = "Y"
+                PERFORM CALLER-BUG
+            END-IF
+            IF WS-STATUS = "OK"
+                MOVE "INVALID_INPUT" TO WS-STATUS
+                MOVE "unknown command" TO WS-REASON
+            END-IF
+    END-EVALUATE.
+
+*> The first error of an entry wins; later postings are only counted.
+ADD-POSTING.
     PERFORM CHECK-AMT
     IF WS-NUM-OK = "N"
         MOVE "INVALID_AMOUNT" TO WS-STATUS
@@ -110,12 +131,33 @@ HANDLE-LINE.
         MOVE FUNCTION TRIM(WS-AMT-STR) TO WS-REASON
         EXIT PARAGRAPH
     END-IF
-    ADD 1 TO WS-COUNT
     MOVE FUNCTION NUMVAL(FUNCTION TRIM(WS-AMT-STR)) TO WS-AMT
     ADD WS-AMT TO WS-TOTAL ON SIZE ERROR
         MOVE "OVERFLOW" TO WS-STATUS
         MOVE "total overflow" TO WS-REASON
     END-ADD.
+
+FINISH-ENTRY.
+    IF WS-STATUS = "OK"
+        IF WS-COUNT < 2
+            MOVE "INVALID_INPUT" TO WS-STATUS
+            MOVE "needs at least two postings" TO WS-REASON
+        ELSE
+            IF WS-TOTAL NOT = 0
+                MOVE "UNBALANCED" TO WS-STATUS
+            END-IF
+        END-IF
+    END-IF
+    DISPLAY "ENTRY " FUNCTION TRIM(WS-ENTRY-ID)
+    DISPLAY "STATUS " FUNCTION TRIM(WS-STATUS)
+    DISPLAY "POSTINGS " WS-COUNT
+    IF WS-STATUS = "UNBALANCED"
+        MOVE WS-TOTAL TO WS-DIFF
+        DISPLAY "DIFF " FUNCTION TRIM(WS-DIFF)
+    END-IF
+    IF WS-STATUS NOT = "OK" AND WS-STATUS NOT = "UNBALANCED"
+        DISPLAY "REASON " FUNCTION TRIM(WS-REASON)
+    END-IF.
 
 *> Accepts an optional leading '-', at least one integer digit and, after an
 *> optional single '.', 1 to 4 fractional digits ("1." and ".5" are refused,

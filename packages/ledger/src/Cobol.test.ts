@@ -4,7 +4,15 @@ import { Effect } from "effect"
 import * as Amount from "./Amount.ts"
 import { Cobol } from "./Cobol.ts"
 import * as L from "./index.ts"
-import { balancesRef, validateEntryRef } from "./Reference.ts"
+import {
+  amortizeRef,
+  balancesRef,
+  forecastRef,
+  type RefAccountType,
+  spendingRef,
+  summaryRef,
+  validateEntryRef
+} from "./Reference.ts"
 
 const withCobol = <A, E>(effect: Effect.Effect<A, E, Cobol>) =>
   Effect.runPromise(effect.pipe(Effect.provide(Cobol.layer), Effect.provide(BunServices.layer)))
@@ -120,5 +128,157 @@ test("summary keeps every digit of the largest amounts", async () => {
     const cobol = yield* Cobol
     const totals = yield* cobol.summary("A,a,Asset\nA,l,Liability\nP,a,-123456789012.1234\nP,l,123456789012.1234")
     expect(Amount.format(totals.assets)).toBe("-123456789012.1234")
+  }))
+})
+
+const randomDay = (rand: () => number): string => {
+  const year = 2026 + Math.floor(rand() * 3)
+  const month = 1 + Math.floor(rand() * 12)
+  const length = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  const day = 1 + Math.floor(rand() * length)
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+}
+
+const sameAmounts = (
+  fromCobol: ReadonlyArray<readonly [string, Amount.Amount]>,
+  fromRef: ReadonlyArray<readonly [string, Amount.Amount]>
+) => {
+  expect(fromCobol.map(([key]) => key)).toEqual(fromRef.map(([key]) => key))
+  fromRef.forEach(([key, amount], i) => {
+    if (!Amount.equals(fromCobol[i]![1], amount)) {
+      throw new Error(`${key}: COBOL ${Amount.format(fromCobol[i]![1])}, reference ${Amount.format(amount)}`)
+    }
+  })
+}
+
+test("COBOL validates a batch of entries in one run, each like the reference, in order", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const rand = rng(11)
+    const entries = Array.from({ length: 80 }, (_, i) => {
+      const n = 1 + Math.floor(rand() * 5)
+      const postings = Array.from({ length: n }, (_, k) => ({ accountId: `acc${k}`, amount: randomAmount(rand) }))
+      if (i % 3 === 0 && n > 1) {
+        const sum = Amount.sumAll(postings.slice(1).map((p) => Amount.fromString(p.amount)))
+        postings[0] = { accountId: "acc0", amount: Amount.format(Amount.negate(sum)) }
+      }
+      if (i % 7 === 0) postings[0] = { accountId: "acc0", amount: "1.23456" }
+      return { id: `entry-${i}`, postings }
+    })
+    const results = yield* cobol.validateEntries(entries)
+    expect(results.length).toBe(entries.length)
+    entries.forEach((entry, i) => {
+      const ref = validateEntryRef(entry.postings)
+      expect(results[i]!.status).toBe(ref.status)
+      expect(results[i]!.postings).toBe(ref.postings)
+      if (ref.status === "UNBALANCED") {
+        expect(Amount.equals(Amount.fromString(results[i]!.difference!), Amount.fromString(ref.difference!))).toBe(true)
+      }
+    })
+  }))
+})
+
+test("COBOL spending agrees with the reference on random dated postings", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const rand = rng(21)
+    for (let round = 0; round < 15; round++) {
+      const postings = Array.from({ length: 1 + Math.floor(rand() * 60) }, () => ({
+        accountId: `acc${Math.floor(rand() * 8)}`,
+        amount: Amount.fromString(randomAmount(rand, 10 ** (1 + Math.floor(rand() * 11)))),
+        date: randomDay(rand)
+      }))
+      const month = randomDay(rand).slice(0, 7)
+      const csv = postings.map((p) => `P,${p.accountId},${Amount.format(p.amount)},${p.date}`).join("\n")
+      const fromCobol = yield* cobol.spendingFromCsv(csv, month)
+      sameAmounts(
+        fromCobol.map((b) => [b.accountId, b.balance] as const),
+        spendingRef(postings, month).map((b) => [b.accountId, b.balance] as const)
+      )
+    }
+  }))
+})
+
+test("COBOL summary agrees with the reference on random ledgers", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const rand = rng(31)
+    const types: ReadonlyArray<RefAccountType> = ["Asset", "Liability", "Equity", "Income", "Expense"]
+    for (let round = 0; round < 15; round++) {
+      const accounts = Array.from({ length: 1 + Math.floor(rand() * 10) }, (_, i) => ({
+        id: `acc${i}`,
+        type: types[Math.floor(rand() * types.length)]!
+      }))
+      const postings = Array.from({ length: Math.floor(rand() * 60) }, () => ({
+        accountId: accounts[Math.floor(rand() * accounts.length)]!.id,
+        amount: Amount.fromString(randomAmount(rand, 10 ** (1 + Math.floor(rand() * 11))))
+      }))
+      const fromCobol = yield* cobol.summary([
+        ...accounts.map((a) => `A,${a.id},${a.type}`),
+        ...postings.map((p) => `P,${p.accountId},${Amount.format(p.amount)}`)
+      ].join("\n"))
+      const ref = summaryRef(accounts, postings)
+      const keys = ["assets", "liabilities", "equity", "income", "expenses", "netWorth"] as const
+      sameAmounts(keys.map((k) => [k, fromCobol[k]] as const), keys.map((k) => [k, ref[k]] as const))
+    }
+  }))
+})
+
+test("COBOL forecast agrees with the reference on random recurring payments and movements", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const rand = rng(41)
+    for (let round = 0; round < 15; round++) {
+      const recurring = Array.from({ length: Math.floor(rand() * 6) }, () => ({
+        accountId: `acc${Math.floor(rand() * 5)}`,
+        amount: Amount.fromString(randomAmount(rand)),
+        dayOfMonth: 1 + Math.floor(rand() * 31),
+        nextDate: randomDay(rand)
+      }))
+      const movements = Array.from({ length: Math.floor(rand() * 20) }, () => ({
+        accountId: `acc${Math.floor(rand() * 5)}`,
+        amount: Amount.fromString(randomAmount(rand)),
+        date: randomDay(rand)
+      }))
+      const until = randomDay(rand)
+      const csv = [
+        ...recurring.map((r) => `R,${r.accountId},${Amount.format(r.amount)},${r.dayOfMonth},${r.nextDate}`),
+        ...movements.map((m) => `E,${m.accountId},${Amount.format(m.amount)},${m.date}`)
+      ].join("\n")
+      const fromCobol = yield* cobol.forecastFromCsv(csv, until)
+      sameAmounts(
+        fromCobol.map((row) => [`${row.accountId}|${row.month}`, row.total] as const),
+        forecastRef(recurring, movements, until).map((row) => [row.key, row.total] as const)
+      )
+    }
+  }))
+})
+
+test("COBOL amortization agrees to the cent with the reference and ends at zero", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const rand = rng(51)
+    const cases: Array<[string, string, number]> = [["10000", "0.06", 12], ["1200", "0", 7], ["250000", "0.0385", 300]]
+    for (let round = 0; round < 25; round++) {
+      const cents = 1 + Math.floor(rand() * 100_000_000)
+      const rate = Math.floor(rand() * 300_000) / 1_000_000
+      cases.push([Amount.format(Amount.fromString((cents / 100).toFixed(2))), Amount.format(Amount.fromString(rate.toFixed(6))), 1 + Math.floor(rand() * 480)])
+    }
+    for (const [principal, rate, months] of cases) {
+      const fromCobol = yield* cobol.amortize(principal, rate, months)
+      const ref = amortizeRef(principal, rate, months)
+      expect(fromCobol.length).toBe(months)
+      ref.forEach((line, i) => {
+        const cob = fromCobol[i]!
+        for (const field of ["payment", "interest", "capital", "balance"] as const) {
+          if (!Amount.equals(cob[field], line[field])) {
+            throw new Error(`${principal} @ ${rate} x ${months}, month ${line.month} ${field}: COBOL ${Amount.format(cob[field])}, reference ${Amount.format(line[field])}`)
+          }
+        }
+      })
+      expect(Amount.isZero(fromCobol[months - 1]!.balance)).toBe(true)
+      // Constant payments: every month but the last pays the same amount.
+      expect(new Set(fromCobol.slice(0, -1).map((l) => Amount.format(l.payment))).size).toBeLessThanOrEqual(1)
+    }
   }))
 })

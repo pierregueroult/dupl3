@@ -48,10 +48,14 @@ export interface EntryInput {
 }
 
 // Compiles and runs the GnuCOBOL programs that compute the ledger's financial
-// figures. COBOL owns the deterministic fixed-point arithmetic: journal entry
-// validation (validate.cob) and balance computation (balances.cob) included.
+// figures: entry validation in batches (validate.cob), balances, totals by
+// account type, monthly spending, the cash-flow forecast and annuity loan
+// schedules. COBOL owns the deterministic fixed-point arithmetic.
 export class Cobol extends Context.Service<Cobol, {
   readonly validateEntry: (entry: EntryInput) => Effect.Effect<ValidationResult, CobolError>
+  readonly validateEntries: (
+    entries: ReadonlyArray<EntryInput>
+  ) => Effect.Effect<ReadonlyArray<ValidationResult>, CobolError>
   readonly balancesFromCsv: (
     csv: string,
     flagFilter?: string
@@ -147,38 +151,60 @@ export class Cobol extends Context.Service<Cobol, {
           catch: (error) => new CobolError({ reason: `unexpected COBOL output: ${String(error)}` })
         })
 
-      // Journal entry validation (validate.cob). Versioned input file:
-      // `V1` / `ENTRY,<id>` / `POST,<accountId>,<amount>`… / `END`.
-      const validateEntry = (entry: EntryInput) =>
+      // Journal entry validation (validate.cob), any number of entries in one
+      // run. Versioned input: `V2`, then per entry `ENTRY,<id>`,
+      // `POST,<accountId>,<amount>`…, `END`. Results come back per entry, in
+      // input order, and are checked against the ids that were sent.
+      const validateEntries = (entries: ReadonlyArray<EntryInput>) =>
         Effect.gen(function*() {
+          if (entries.length === 0) return []
           const input = [
-            "V1",
-            `ENTRY,${entry.id}`,
-            ...entry.postings.map((p) => `POST,${p.accountId},${p.amount}`),
-            "END"
+            "V2",
+            ...entries.flatMap((entry) => [
+              `ENTRY,${entry.id}`,
+              ...entry.postings.map((p) => `POST,${p.accountId},${p.amount}`),
+              "END"
+            ])
           ].join("\n")
-          const lines = yield* withInputFile(input, (file) => run(ChildProcess.make(bin("validate"), [file])))
-          const record: Record<string, string> = {}
-          for (const line of lines) {
-            const trimmed = line.trim()
-            if (trimmed === "") continue
-            const sp = trimmed.indexOf(" ")
-            if (sp === -1) record[trimmed] = ""
-            else record[trimmed.slice(0, sp)] = trimmed.slice(sp + 1).trim()
+          const lines = (yield* withInputFile(input, (file) => run(ChildProcess.make(bin("validate"), [file]))))
+            .map((line) => line.trim())
+            .filter((line) => line !== "")
+          if (lines[0] !== "V2") {
+            return yield* new CobolError({ reason: `validate.cob output missing version line: ${JSON.stringify(lines.slice(0, 3))}` })
           }
-          if (record["V1"] !== "") return yield* new CobolError({ reason: `validate.cob output missing version line: ${JSON.stringify(lines)}` })
-          const result = yield* Effect.try({
-            try: () =>
-              Schema.decodeUnknownSync(ValidationResult)({
-                status: record["STATUS"],
-                postings: Number(record["POSTINGS"]),
-                ...(record["DIFF"] !== undefined ? { difference: record["DIFF"] } : {}),
-                ...(record["REASON"] !== undefined ? { reason: record["REASON"] } : {})
-              }),
-            catch: (error) => new CobolError({ reason: `invalid validate.cob output: ${String(error)}` })
-          })
-          return result
+          const records: Array<Record<string, string>> = []
+          for (const line of lines.slice(1)) {
+            const sp = line.indexOf(" ")
+            const key = sp === -1 ? line : line.slice(0, sp)
+            const value = sp === -1 ? "" : line.slice(sp + 1).trim()
+            if (key === "ENTRY") records.push({})
+            const current = records[records.length - 1]
+            if (current === undefined) return yield* new CobolError({ reason: `validate.cob output before any entry: ${line}` })
+            current[key] = value
+          }
+          if (records.length !== entries.length) {
+            return yield* new CobolError({ reason: `validate.cob returned ${records.length} results for ${entries.length} entries` })
+          }
+          return yield* Effect.forEach(records, (record, i) =>
+            record["ENTRY"] !== entries[i]!.id
+              ? Effect.fail(new CobolError({ reason: `validate.cob result ${i} is for "${record["ENTRY"]}", expected "${entries[i]!.id}"` }))
+              : Effect.try({
+                try: () =>
+                  Schema.decodeUnknownSync(ValidationResult)({
+                    status: record["STATUS"],
+                    postings: Number(record["POSTINGS"]),
+                    ...(record["DIFF"] !== undefined ? { difference: record["DIFF"] } : {}),
+                    ...(record["REASON"] !== undefined ? { reason: record["REASON"] } : {})
+                  }),
+                catch: (error) => new CobolError({ reason: `invalid validate.cob output: ${String(error)}` })
+              }))
         })
+
+      const validateEntry = (entry: EntryInput) =>
+        Effect.flatMap(validateEntries([entry]), (results) =>
+          results[0] !== undefined
+            ? Effect.succeed(results[0])
+            : Effect.fail(new CobolError({ reason: "validate.cob returned no result" })))
 
       // Postings CSV lines: `accountId,amount,flag`. `flagFilter` ("0"/"1")
       // restricts the balances to postings with that flag.
@@ -242,8 +268,9 @@ export class Cobol extends Context.Service<Cobol, {
           )
         })
 
-      // Recurring payments: `R,accountId,amount,dayOfMonth,nextDate` lines,
-      // projected month by month up to `until` (YYYY-MM-DD).
+      // Movement sources, projected month by month up to `until`
+      // (YYYY-MM-DD): `R,accountId,amount,dayOfMonth,nextDate` recurring
+      // payments and `E,accountId,amount,date` single dated movements.
       const forecastFromCsv = (csv: string, until: string) =>
         Effect.gen(function*() {
           const lines = yield* withInputFile(csv, (file) => run(ChildProcess.make(bin("forecast"), [file, until])))
@@ -284,7 +311,7 @@ export class Cobol extends Context.Service<Cobol, {
           )
         })
 
-      return Cobol.of({ validateEntry, balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, amortize })
+      return Cobol.of({ validateEntry, validateEntries, balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, amortize })
     })
   )
 }

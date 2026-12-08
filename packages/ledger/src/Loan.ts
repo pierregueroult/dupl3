@@ -1,8 +1,24 @@
-import { Schema } from "effect"
+import { BigDecimal, Schema } from "effect"
 import * as A from "./Amount.ts"
 import { Amount } from "./Amount.ts"
 import { Label } from "./Label.ts"
 import { occurrence } from "./Recurring.ts"
+
+// A yearly interest rate as a fraction (0.03875 for 3.875%): what
+// amortize.cob reads (PIC 9V9(6)), so at most 6 decimals, in [0, 1). Not an
+// Amount: money has 4 decimals, rates commonly need more.
+export const MAX_RATE_SCALE = 6
+
+export const AnnualRate = Schema.BigDecimalFromString.check(
+  Schema.makeFilter(
+    (rate) =>
+      !BigDecimal.isNegative(rate) &&
+      BigDecimal.isLessThan(rate, BigDecimal.fromStringUnsafe("1")) &&
+      BigDecimal.normalize(rate).scale <= MAX_RATE_SCALE,
+    { expected: "a yearly rate in [0, 1) with at most 6 decimal places, e.g. 0.03875 for 3.875%" }
+  )
+)
+export type AnnualRate = typeof AnnualRate.Type
 
 // One line of a loan amortization schedule (1-based month index).
 export const AmortLine = Schema.Struct({
@@ -24,7 +40,7 @@ export const Loan = Schema.Struct({
   liabilityAccountId: Schema.String,
   interestAccountId: Schema.String,
   principal: Amount,
-  annualRate: Amount,
+  annualRate: AnnualRate,
   months: Schema.Int,
   startDate: Schema.DateFromString,
   schedule: Schema.Array(AmortLine),
@@ -37,7 +53,7 @@ export const MAX_LOAN_MONTHS = 1200
 export const NewLoan = Schema.Struct({
   name: Label,
   principal: Amount,
-  annualRate: Amount,
+  annualRate: AnnualRate,
   months: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MAX_LOAN_MONTHS)),
   accountId: Schema.String
 })
@@ -59,7 +75,7 @@ export const validateNewLoan = (input: NewLoan): InvalidLoan | undefined => {
   if (A.isNegative(input.annualRate) || A.Order(input.annualRate, A.fromString("1")) >= 0) {
     return new InvalidLoan({ reason: "annualRate must be a fraction in [0, 1), e.g. 0.035 for 3.5%" })
   }
-  if (A.fractionDigits(input.annualRate) > 6) {
+  if (A.fractionDigits(input.annualRate) > MAX_RATE_SCALE) {
     return new InvalidLoan({ reason: "annualRate must have at most 6 decimal places" })
   }
   return undefined

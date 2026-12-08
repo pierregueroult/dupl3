@@ -415,8 +415,10 @@ test("loan: processLoans posts due installments, reduces the debt, is idempotent
     expect(again.count).toBe(0)
     const balances = yield* ledger.balances
     const byId = new Map(balances.map((b) => [b.accountId, Amount.format(b.balance)]))
-    // dette = -10000 + 3 * 833.33 (capital remboursé)
-    expect(byId.get(loan.liabilityAccountId)).toBe("-7500.01")
+    // Constant payments of 860.66: capital 810.66 + 814.71 + 818.79 repaid.
+    expect(result.entries.map((e) => Amount.format(e.postings.find((p) => p.accountId === checking.id)!.amount)))
+      .toEqual(["-860.66", "-860.66", "-860.66"])
+    expect(byId.get(loan.liabilityAccountId)).toBe("-7555.84")
     // checking = +10000 - 3 paiements (capital + intérêt)
     const paid = Amount.sumAll(result.entries.flatMap((e) => e.postings.filter((p) => p.accountId === checking.id).map((p) => p.amount)))
     expect(byId.get(checking.id)).toBe(Amount.format(Amount.sum(Amount.fromString("10000"), paid)))
@@ -607,5 +609,53 @@ test("forecast clamps day 31 to each month's real length", async () => {
     const rows = yield* cobol.forecastFromCsv("R,acc,-1,31,2026-02-28", "2026-03-30")
     // The March occurrence falls on the 31st, after the until date.
     expect(rows.map((r) => r.month)).toEqual(["2026-02"])
+  }))
+})
+
+test("forecast includes the loan installments not posted yet", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const loan = yield* ledger.createLoan({ name: "Car", principal: Amount.fromString("10000"), annualRate: Amount.fromString("0.06"), months: 12, accountId: checking.id })
+    yield* ledger.processLoans(installmentDueDate(loan.startDate, 1))
+    const result = yield* ledger.forecast(installmentDueDate(loan.startDate, 3))
+    const monthOf = (n: number) => installmentDueDate(loan.startDate, n).toISOString().slice(0, 7)
+    const of = (accountId: string) =>
+      result.find((f) => f.accountId === accountId)!.projections.map((p) => [p.month, Amount.format(p.delta)])
+    // Installment 1 is posted: only 2 and 3 are projected.
+    expect(of(checking.id)).toEqual([[monthOf(2), "-860.66"], [monthOf(3), "-860.66"]])
+    expect(of(loan.liabilityAccountId)).toEqual([[monthOf(2), "814.71"], [monthOf(3), "818.79"]])
+    expect(of(loan.interestAccountId)).toEqual([[monthOf(2), "45.95"], [monthOf(3), "41.87"]])
+  }))
+})
+
+test("a rejected import creates no category", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger } = yield* setup
+    const food = yield* ledger.createCategory({ name: "Food", accountType: "Expense", currency: "EUR" })
+    const before = (yield* ledger.listCategories).map((c) => c.name).sort()
+    // Importing into the Food account itself: the Food row would post twice
+    // on the same account, after a row planning a brand-new category.
+    const error = yield* Effect.flip(ledger.importCsv({
+      accountId: food.accountId,
+      csv: "date,description,amount,category\n2026-11-03,Cinema,-12,Brand new\n2026-11-04,Market,-30,food"
+    }))
+    expect(error._tag).toBe("InvalidEntry")
+    expect((yield* ledger.listCategories).map((c) => c.name).sort()).toEqual(before)
+    expect((yield* ledger.listEntries).length).toBe(0)
+  }))
+})
+
+test("a loan whose installments would not fit an amount is refused", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const error = yield* Effect.flip(ledger.createLoan({
+      name: "Huge",
+      principal: Amount.fromString("999999999999.99"),
+      annualRate: Amount.fromString("0.999999"),
+      months: 1200,
+      accountId: checking.id
+    }))
+    expect(error._tag).toBe("InvalidLoan")
+    expect((yield* ledger.listLoans).length).toBe(0)
   }))
 })

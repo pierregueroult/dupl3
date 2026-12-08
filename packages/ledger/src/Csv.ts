@@ -94,11 +94,21 @@ export interface ImportEntry {
 }
 
 
+// One import is one transaction: 5000 rows store in under a second on
+// PostgreSQL, while 10000 already take about ten. Larger statements are split.
+export const MAX_IMPORT_ROWS = 5000
+
 // Parses and validates every row before anything is posted, so a bad line
 // rejects the whole file instead of leaving a partial import behind.
 export const parseImportEntries = (csv: string): CsvImportError | ReadonlyArray<ImportEntry> => {
   const rows = parseImportRows(csv)
   if (rows instanceof CsvImportError) return rows
+  if (rows.length > MAX_IMPORT_ROWS) {
+    return new CsvImportError({
+      line: rows[MAX_IMPORT_ROWS]!.line,
+      reason: `at most ${MAX_IMPORT_ROWS} rows per import: split the file`
+    })
+  }
   const out: ImportEntry[] = []
   for (const row of rows) {
     const date = parseIsoDay(row.date)

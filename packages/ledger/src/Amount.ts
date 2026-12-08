@@ -8,7 +8,7 @@ import { BigDecimal, Schema } from "effect"
 export const MAX_SCALE = 4
 const MAX_UNSCALED = 9999999999999999n // 999999999999.9999 at scale 4
 
-const isValidMoney = (a: BigDecimal.BigDecimal): boolean => {
+export const isValidMoney = (a: BigDecimal.BigDecimal): boolean => {
   const abs = BigDecimal.abs(a)
   if (abs.scale > MAX_SCALE) return false
   return abs.value * 10n ** BigInt(MAX_SCALE - abs.scale) <= MAX_UNSCALED

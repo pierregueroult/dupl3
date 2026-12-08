@@ -1,10 +1,13 @@
 IDENTIFICATION DIVISION.
 PROGRAM-ID. FORECAST.
-*> Reads recurring payments from the file given as first argument:
-*>   R,accountId,amount,dayOfMonth,nextDate(YYYY-MM-DD)
-*> and an until-date (YYYY-MM-DD) as second argument. Prints one
-*> "accountId|YYYY-MM,total" line per account per month up to the until date
-*> (inclusive), sorted. Deterministic fixed-point arithmetic.
+*> Reads the file given as first argument, one movement source per line:
+*>   R,accountId,amount,dayOfMonth,nextDate   recurring payment, repeated
+*>                                            monthly from nextDate
+*>   E,accountId,amount,date                  one dated movement (a loan
+*>                                            installment, for instance)
+*> (dates YYYY-MM-DD) and an until-date (YYYY-MM-DD) as second argument.
+*> Prints one "accountId|YYYY-MM,total" line per account per month up to the
+*> until date (inclusive), sorted. Deterministic fixed-point arithmetic.
 ENVIRONMENT DIVISION.
 INPUT-OUTPUT SECTION.
 FILE-CONTROL.
@@ -21,7 +24,7 @@ WORKING-STORAGE SECTION.
 01  WS-TAG                      PIC X.
 01  WS-ACCT                     PIC X(64).
 01  WS-AMT-STR                  PIC X(32).
-01  WS-DAY-STR                  PIC X(4).
+01  WS-FIELD-4                  PIC X(16).
 01  WS-NEXT                     PIC X(10).
 01  WS-AMT                      PIC S9(12)V9(4).
 01  WS-DAY                      PIC 9(2) COMP-5.
@@ -33,10 +36,9 @@ WORKING-STORAGE SECTION.
 01  WS-OUT                      PIC -(15)9.9999.
 01  WS-COUNT                    PIC 9(4) COMP-5 VALUE 0.
 01  WS-I                        PIC 9(4) COMP-5.
-01  WS-J                        PIC 9(4) COMP-5.
-01  WS-HOLD                     PIC X(128).
 01  KEY-TABLE.
-    02  KEY-ENTRY OCCURS 2000 TIMES.
+    02  KEY-ENTRY OCCURS 0 TO 5000 TIMES DEPENDING ON WS-COUNT
+                  ASCENDING KEY IS K-KEY.
         03  K-KEY               PIC X(80).
         03  K-TOTAL             PIC S9(15)V9(4) VALUE 0.
 PROCEDURE DIVISION.
@@ -50,7 +52,9 @@ PROCEDURE DIVISION.
         END-READ
     END-PERFORM
     CLOSE REC-FILE
-    PERFORM SORT-TABLE
+    IF WS-COUNT > 1
+        SORT KEY-ENTRY ASCENDING KEY K-KEY
+    END-IF
     PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > WS-COUNT
         MOVE K-TOTAL(WS-I) TO WS-OUT
         DISPLAY FUNCTION TRIM(K-KEY(WS-I)) "," FUNCTION TRIM(WS-OUT)
@@ -58,33 +62,42 @@ PROCEDURE DIVISION.
     STOP RUN.
 
 HANDLE-REC.
+    MOVE SPACES TO WS-TAG WS-ACCT WS-AMT-STR WS-FIELD-4 WS-NEXT
     UNSTRING REC-REC DELIMITED BY ","
-        INTO WS-TAG WS-ACCT WS-AMT-STR WS-DAY-STR WS-NEXT
-    IF WS-TAG NOT = "R"
-        EXIT PARAGRAPH
-    END-IF
-    MOVE FUNCTION NUMVAL(WS-AMT-STR) TO WS-AMT
-    MOVE FUNCTION NUMVAL(WS-DAY-STR) TO WS-DAY
-    PERFORM UNTIL WS-NEXT > WS-UNTIL
-        UNSTRING WS-NEXT DELIMITED BY "-" INTO WS-Y WS-M
-        MOVE SPACES TO WS-KEY
-        STRING FUNCTION TRIM(WS-ACCT) DELIMITED BY SIZE
-               "|" DELIMITED BY SIZE
-               WS-NEXT(1:7) DELIMITED BY SIZE
-               INTO WS-KEY
-        PERFORM ADD-TO-KEY
-        PERFORM ADVANCE-NEXT
-    END-PERFORM.
+        INTO WS-TAG WS-ACCT WS-AMT-STR WS-FIELD-4 WS-NEXT
+    EVALUATE WS-TAG
+        WHEN "R"
+            MOVE FUNCTION NUMVAL(WS-AMT-STR) TO WS-AMT
+            MOVE FUNCTION NUMVAL(WS-FIELD-4) TO WS-DAY
+            PERFORM UNTIL WS-NEXT > WS-UNTIL
+                PERFORM ADD-TO-KEY
+                PERFORM ADVANCE-NEXT
+            END-PERFORM
+        WHEN "E"
+            MOVE FUNCTION NUMVAL(WS-AMT-STR) TO WS-AMT
+            MOVE WS-FIELD-4(1:10) TO WS-NEXT
+            IF WS-NEXT NOT > WS-UNTIL
+                PERFORM ADD-TO-KEY
+            END-IF
+        WHEN OTHER
+            CONTINUE
+    END-EVALUATE.
 
+*> Adds WS-AMT to the "account|YYYY-MM" total of WS-ACCT and WS-NEXT.
 ADD-TO-KEY.
+    MOVE SPACES TO WS-KEY
+    STRING FUNCTION TRIM(WS-ACCT) DELIMITED BY SIZE
+           "|" DELIMITED BY SIZE
+           WS-NEXT(1:7) DELIMITED BY SIZE
+           INTO WS-KEY
     MOVE 0 TO WS-I
     PERFORM UNTIL WS-I >= WS-COUNT
                OR FUNCTION TRIM(WS-KEY) = FUNCTION TRIM(K-KEY(WS-I + 1))
         ADD 1 TO WS-I
     END-PERFORM
     IF WS-I >= WS-COUNT
-        IF WS-COUNT >= 2000
-            DISPLAY "too many account-months (max 2000)" UPON SYSERR
+        IF WS-COUNT >= 5000
+            DISPLAY "too many account-months (max 5000)" UPON SYSERR
             MOVE 2 TO RETURN-CODE
             STOP RUN
         END-IF
@@ -122,14 +135,3 @@ ADVANCE-NEXT.
     MOVE WS-M TO WS-NEXT(6:2)
     MOVE "-" TO WS-NEXT(8:1)
     MOVE WS-D TO WS-NEXT(9:2).
-
-SORT-TABLE.
-    PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I >= WS-COUNT
-        PERFORM VARYING WS-J FROM 1 BY 1 UNTIL WS-J > WS-COUNT - WS-I
-            IF FUNCTION TRIM(K-KEY(WS-J)) > FUNCTION TRIM(K-KEY(WS-J + 1))
-                MOVE KEY-ENTRY(WS-J) TO WS-HOLD
-                MOVE KEY-ENTRY(WS-J + 1) TO KEY-ENTRY(WS-J)
-                MOVE WS-HOLD TO KEY-ENTRY(WS-J + 1)
-            END-IF
-        END-PERFORM
-    END-PERFORM.
