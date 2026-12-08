@@ -659,3 +659,23 @@ test("a loan whose installments would not fit an amount is refused", async () =>
     expect((yield* ledger.listLoans).length).toBe(0)
   }))
 })
+
+test("a loan too small for its duration is refused instead of ending with a negative repayment", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    // 0.09: the last month would be negative; 0.11: it would repay nothing.
+    for (const [principal, annualRate] of [["0.09", "0"], ["0.09", "0.06"], ["0.11", "0"]] as const) {
+      const error = yield* Effect.flip(ledger.createLoan({
+        name: "Tiny",
+        principal: Amount.fromString(principal),
+        annualRate: Amount.fromString(annualRate),
+        months: 12,
+        accountId: checking.id
+      }))
+      expect(error._tag).toBe("InvalidLoan")
+    }
+    const ok = yield* ledger.createLoan({ name: "Small", principal: Amount.fromString("0.12"), annualRate: Amount.fromString("0"), months: 12, accountId: checking.id })
+    expect(ok.schedule.every((line) => Amount.isPositive(line.capital))).toBe(true)
+    expect((yield* ledger.listLoans).map((l) => l.name)).toEqual(["Small"])
+  }))
+})

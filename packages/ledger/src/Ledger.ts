@@ -425,6 +425,12 @@ export class Ledger extends Context.Service<Ledger, {
           if (schedule.some((line) => !Amount.isValidMoney(line.payment) || !Amount.isValidMoney(line.interest))) {
             return yield* new InvalidLoan({ reason: "installments would exceed the largest supported amount" })
           }
+          // A principal of a few cents over many months rounds the payment up
+          // so far that the last month would repay nothing, or pay capital
+          // back to the borrower: every month must repay some capital.
+          if (schedule.some((line) => !Amount.isPositive(line.capital))) {
+            return yield* new InvalidLoan({ reason: "principal too small for that many months" })
+          }
           const interestCategory = yield* findOrCreateCategory("Loan interest", "Expense", asset.currency)
           const liabilityAccount: Account = {
             id: crypto.randomUUID(),
