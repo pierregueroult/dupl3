@@ -11,6 +11,7 @@ import {
   type RefAccountType,
   spendingRef,
   summaryRef,
+  trialBalanceRef,
   validateEntryRef
 } from "./Reference.ts"
 
@@ -279,6 +280,24 @@ test("COBOL amortization agrees to the cent with the reference and ends at zero"
       expect(Amount.isZero(fromCobol[months - 1]!.balance)).toBe(true)
       // Constant payments: every month but the last pays the same amount.
       expect(new Set(fromCobol.slice(0, -1).map((l) => Amount.format(l.payment))).size).toBeLessThanOrEqual(1)
+    }
+  }))
+})
+
+test("COBOL trial balance agrees with the reference on random postings", async () => {
+  await withCobol(Effect.gen(function*() {
+    const cobol = yield* Cobol
+    const rand = rng(61)
+    for (let round = 0; round < 15; round++) {
+      const postings = Array.from({ length: Math.floor(rand() * 80) }, () => ({
+        accountId: `acc${Math.floor(rand() * 9)}`,
+        amount: Amount.fromString(randomAmount(rand, 10 ** (1 + Math.floor(rand() * 11))))
+      }))
+      const fromCobol = yield* cobol.trialBalance(postings.map((p) => `${p.accountId},${Amount.format(p.amount)},0`).join("\n"))
+      const ref = trialBalanceRef(postings)
+      const flat = (rows: ReadonlyArray<{ accountId: string; debits: Amount.Amount; credits: Amount.Amount; balance: Amount.Amount }>) =>
+        rows.flatMap((r) => [[`${r.accountId}:d`, r.debits], [`${r.accountId}:c`, r.credits], [`${r.accountId}:b`, r.balance]] as const)
+      sameAmounts(flat([...fromCobol.accounts, fromCobol.total]), flat([...ref.accounts, ref.total]))
     }
   }))
 })

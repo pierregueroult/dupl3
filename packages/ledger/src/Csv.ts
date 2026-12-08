@@ -94,9 +94,9 @@ export interface ImportEntry {
 }
 
 
-// One import is one transaction: 5000 rows store in under a second on
-// PostgreSQL, while 10000 already take about ten. Larger statements are split.
-export const MAX_IMPORT_ROWS = 5000
+// One import is one transaction and one validate.cob run: about 0.14 ms per
+// row on PostgreSQL, so 20000 rows (years of statements) store in about 3 s.
+export const MAX_IMPORT_ROWS = 20000
 
 // Parses and validates every row before anything is posted, so a bad line
 // rejects the whole file instead of leaving a partial import behind.

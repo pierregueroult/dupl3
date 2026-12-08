@@ -11,6 +11,7 @@ import {
   NewRecurringPayment,
   PostedEntries,
   RecurringPayment,
+  TrialBalance,
   parseIsoDay
 } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
@@ -36,6 +37,9 @@ const badRequest = (reason: string) => HttpServerResponse.text(reason, { status:
 export const PlanningRoutes = HttpRouter.addAll([
   HttpRouter.route("GET", "/api/summary", Effect.gen(function*() {
     return yield* HttpServerResponse.schemaJson(LedgerSummary)(yield* (yield* currentLedger).summary)
+  })),
+  HttpRouter.route("GET", "/api/trial-balance", Effect.gen(function*() {
+    return yield* HttpServerResponse.schemaJson(TrialBalance)(yield* (yield* currentLedger).trialBalance)
   })),
   HttpRouter.route("GET", "/api/spending", Effect.gen(function*() {
     const ledger = yield* currentLedger

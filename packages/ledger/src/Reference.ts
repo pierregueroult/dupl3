@@ -169,3 +169,33 @@ export const amortizeRef = (principal: string, annualRate: string, months: numbe
   }
   return lines
 }
+
+// Mirrors trial.cob: per account, debits = sum of the positive postings,
+// credits = minus the sum of the negative ones, balance = debits - credits;
+// plus the same three figures in total.
+export const trialBalanceRef = (
+  postings: ReadonlyArray<{ readonly accountId: string; readonly amount: Amount.Amount }>
+) => {
+  const rows = new Map<string, { debits: Amount.Amount; credits: Amount.Amount }>()
+  let debits = Amount.zero
+  let credits = Amount.zero
+  for (const p of postings) {
+    const row = rows.get(p.accountId) ?? { debits: Amount.zero, credits: Amount.zero }
+    if (Amount.isPositive(p.amount)) {
+      row.debits = Amount.sum(row.debits, p.amount)
+      debits = Amount.sum(debits, p.amount)
+    } else {
+      row.credits = Amount.sum(row.credits, Amount.negate(p.amount))
+      credits = Amount.sum(credits, Amount.negate(p.amount))
+    }
+    rows.set(p.accountId, row)
+  }
+  const line = (accountId: string, d: Amount.Amount, c: Amount.Amount) =>
+    ({ accountId, debits: d, credits: c, balance: Amount.sum(d, Amount.negate(c)) })
+  return {
+    accounts: [...rows.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([accountId, r]) => line(accountId, r.debits, r.credits)),
+    total: line("TOTAL", debits, credits)
+  }
+}

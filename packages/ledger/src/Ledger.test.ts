@@ -679,3 +679,22 @@ test("a loan too small for its duration is refused instead of ending with a nega
     expect((yield* ledger.listLoans).map((l) => l.name)).toEqual(["Small"])
   }))
 })
+
+test("trial balance: debits equal credits, per account and in total (COBOL)", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    yield* ledger.importCsv({
+      accountId: checking.id,
+      csv: "date,description,amount,category\n2026-11-01,Salaire,2500,Paie\n2026-11-03,Marché,-42.5,Courses\n2026-11-05,Remboursement,12.5,Courses"
+    })
+    const trial = yield* ledger.trialBalance
+    expect(trial.balanced).toBe(true)
+    expect(Amount.format(trial.totalDebits)).toBe("2555")
+    expect(Amount.format(trial.totalCredits)).toBe("2555")
+    const of = (name: string) => trial.lines.find((l) => l.name === name)!
+    expect([of("Courses").debits, of("Courses").credits, of("Courses").balance].map(Amount.format)).toEqual(["42.5", "12.5", "30"])
+    expect([of(checking.name).debits, of(checking.name).credits].map(Amount.format)).toEqual(["2512.5", "42.5"])
+    // Every account is listed, even without postings.
+    expect(trial.lines.length).toBe((yield* ledger.listAccounts).length)
+  }))
+})

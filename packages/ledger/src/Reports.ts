@@ -59,3 +59,23 @@ export const PostedEntries = Schema.Struct({
   entries: Schema.Array(JournalEntry)
 })
 export type PostedEntries = typeof PostedEntries.Type
+
+// Trial balance (balance de vérification): debits and credits per account and
+// in total. A sound ledger has equal total debits and credits.
+export const TrialBalanceLine = Schema.Struct({
+  accountId: Schema.String,
+  name: Schema.String,
+  type: Schema.String,
+  debits: Amount,
+  credits: Amount,
+  balance: Amount
+})
+export type TrialBalanceLine = typeof TrialBalanceLine.Type
+
+export const TrialBalance = Schema.Struct({
+  lines: Schema.Array(TrialBalanceLine),
+  totalDebits: Amount,
+  totalCredits: Amount,
+  balanced: Schema.Boolean
+})
+export type TrialBalance = typeof TrialBalance.Type

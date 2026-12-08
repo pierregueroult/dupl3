@@ -24,7 +24,8 @@ import type {
   CategoryTotal,
   LedgerSummary,
   PostedEntries,
-  ReconciliationStatus
+  ReconciliationStatus,
+  TrialBalance
 } from "./Reports.ts"
 import type { Workspace } from "./Workspace.ts"
 
@@ -94,6 +95,7 @@ export class Ledger extends Context.Service<Ledger, {
   readonly spendingByCategory: (month: string) => Effect.Effect<ReadonlyArray<CategoryTotal>, CobolError>
   readonly balances: Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
   readonly summary: Effect.Effect<LedgerSummary, CobolError>
+  readonly trialBalance: Effect.Effect<TrialBalance, CobolError>
 }>()("dupl3/Ledger") {
   // The ledger's rules, once, over any storage. In-memory and PostgreSQL
   // differ only by the repository they pass.
@@ -199,6 +201,26 @@ export class Ledger extends Context.Service<Ledger, {
           const accountIds = new Set((yield* repository.listAccounts).map((a) => a.id))
           const categoryIds = new Set((yield* repository.listCategories).map((c) => c.id))
           return yield* validateAgainst([entry], accountIds, categoryIds)
+        })
+
+      // Validates every pending entry in one COBOL run, then records them in
+      // order. Only the entries this call created are reported: a concurrent
+      // run that recorded the same occurrence first returns its own entry.
+      const recordValidated = <T extends { readonly entry: JournalEntry }>(
+        pending: ReadonlyArray<T>,
+        record: (item: T) => Effect.Effect<JournalEntry>
+      ): Effect.Effect<PostedEntries, PostError> =>
+        Effect.gen(function*() {
+          if (pending.length === 0) return { count: 0, entries: [] }
+          const accountIds = new Set((yield* repository.listAccounts).map((a) => a.id))
+          const categoryIds = new Set((yield* repository.listCategories).map((c) => c.id))
+          yield* validateAgainst(pending.map((p) => p.entry), accountIds, categoryIds)
+          const created: JournalEntry[] = []
+          for (const item of pending) {
+            const stored = yield* record(item)
+            if (stored.id === item.entry.id) created.push(stored)
+          }
+          return { count: created.length, entries: created }
         })
 
       const storeEntry = (entry: JournalEntry) =>
@@ -339,35 +361,40 @@ export class Ledger extends Context.Service<Ledger, {
 
       // One entry per due date (nextDate <= now). Each occurrence carries its
       // own idempotency key, so concurrent runs never post it twice.
+      // Every due occurrence is built, then all of them are validated in one
+      // validate.cob run, then recorded one by one (each write also moves the
+      // payment's next date, so a crash in the middle resumes where it was).
       const processRecurring = (now: Date = new Date()) =>
         Effect.gen(function*() {
           const payments = yield* repository.listRecurring
           const categories = new Map((yield* repository.listCategories).map((c) => [c.id, c]))
-          const created: JournalEntry[] = []
+          const due: Array<{ readonly entry: JournalEntry; readonly paymentId: string; readonly following: Date }> = []
           for (const payment of payments) {
             const category = categories.get(payment.categoryId)
             if (category === undefined) continue
-            let due = payment.nextDate
-            while (due.getTime() <= now.getTime()) {
-              const entry: JournalEntry = {
-                id: crypto.randomUUID(),
-                date: due,
-                description: payment.description,
-                postings: [
-                  { accountId: payment.accountId, amount: payment.amount },
-                  { accountId: category.accountId, amount: Amount.negate(payment.amount) }
-                ],
-                categoryId: payment.categoryId,
-                idempotencyKey: occurrenceKey(payment.id, due)
-              }
-              yield* validateEntry(entry)
-              const following = advanceMonth(due, payment.dayOfMonth)
-              const stored = yield* repository.recordOccurrence(entry, payment.id, following)
-              if (stored.id === entry.id) created.push(stored)
-              due = following
+            let date = payment.nextDate
+            while (date.getTime() <= now.getTime()) {
+              const following = advanceMonth(date, payment.dayOfMonth)
+              due.push({
+                paymentId: payment.id,
+                following,
+                entry: {
+                  id: crypto.randomUUID(),
+                  date,
+                  description: payment.description,
+                  postings: [
+                    { accountId: payment.accountId, amount: payment.amount },
+                    { accountId: category.accountId, amount: Amount.negate(payment.amount) }
+                  ],
+                  categoryId: payment.categoryId,
+                  idempotencyKey: occurrenceKey(payment.id, date)
+                }
+              })
+              date = following
             }
           }
-          return { count: created.length, entries: created }
+          return yield* recordValidated(due, ({ entry, paymentId, following }) =>
+            repository.recordOccurrence(entry, paymentId, following))
         })
 
       // Recurring payments and the loan installments not yet posted,
@@ -473,34 +500,36 @@ export class Ledger extends Context.Service<Ledger, {
           return loan
         })
 
-      // One entry per due installment (monthly from the drawing date). Each
-      // installment carries its own idempotency key.
+      // One entry per due installment (monthly from the drawing date), each
+      // with its own idempotency key; validated together, recorded in order.
       const processLoans = (now: Date = new Date()) =>
         Effect.gen(function*() {
           const loans = yield* repository.listLoans
-          const created: JournalEntry[] = []
+          const due: Array<{ readonly entry: JournalEntry; readonly loanId: string; readonly installment: number }> = []
           for (const loan of loans) {
             for (let installment = loan.paidMonths + 1; installment <= loan.months; installment++) {
-              const due = installmentDueDate(loan.startDate, installment)
+              const date = installmentDueDate(loan.startDate, installment)
               const line = loan.schedule[installment - 1]
-              if (due.getTime() > now.getTime() || line === undefined) break
-              const entry: JournalEntry = {
-                id: crypto.randomUUID(),
-                date: due,
-                description: `Loan repayment: ${loan.name} (month ${line.month})`,
-                postings: [
-                  { accountId: loan.liabilityAccountId, amount: line.capital },
-                  { accountId: loan.interestAccountId, amount: line.interest },
-                  { accountId: loan.assetAccountId, amount: Amount.negate(Amount.sum(line.capital, line.interest)) }
-                ],
-                idempotencyKey: installmentKey(loan.id, installment)
-              }
-              yield* validateEntry(entry)
-              const stored = yield* repository.recordInstallment(entry, loan.id, installment)
-              if (stored.id === entry.id) created.push(stored)
+              if (date.getTime() > now.getTime() || line === undefined) break
+              due.push({
+                loanId: loan.id,
+                installment,
+                entry: {
+                  id: crypto.randomUUID(),
+                  date,
+                  description: `Loan repayment: ${loan.name} (month ${line.month})`,
+                  postings: [
+                    { accountId: loan.liabilityAccountId, amount: line.capital },
+                    { accountId: loan.interestAccountId, amount: line.interest },
+                    { accountId: loan.assetAccountId, amount: Amount.negate(Amount.sum(line.capital, line.interest)) }
+                  ],
+                  idempotencyKey: installmentKey(loan.id, installment)
+                }
+              })
             }
           }
-          return { count: created.length, entries: created }
+          return yield* recordValidated(due, ({ entry, loanId, installment }) =>
+            repository.recordInstallment(entry, loanId, installment))
         })
 
       const setBudget = (input: NewBudget) =>
@@ -568,6 +597,33 @@ export class Ledger extends Context.Service<Ledger, {
         return { ...totals, byCategory }
       })
 
+      // Trial balance by COBOL: debits and credits per account (all accounts,
+      // even without postings) and in total.
+      const trialBalance = Effect.gen(function*() {
+        const accounts = yield* repository.listAccounts
+        const rows = yield* cobol.trialBalance(balancesCsv(yield* repository.listPostings))
+        const byAccount = new Map(rows.accounts.map((r) => [r.accountId, r]))
+        const lines = accounts
+          .map((account) => {
+            const row = byAccount.get(account.id)
+            return {
+              accountId: account.id,
+              name: account.name,
+              type: account.type,
+              debits: row?.debits ?? Amount.zero,
+              credits: row?.credits ?? Amount.zero,
+              balance: row?.balance ?? Amount.zero
+            }
+          })
+          .sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name))
+        return {
+          lines,
+          totalDebits: rows.total.debits,
+          totalCredits: rows.total.credits,
+          balanced: Amount.isZero(rows.total.balance)
+        }
+      })
+
       return Ledger.of({
         workspace: repository.workspace,
         createAccount,
@@ -593,7 +649,8 @@ export class Ledger extends Context.Service<Ledger, {
         budgetStatus,
         spendingByCategory,
         balances,
-        summary
+        summary,
+        trialBalance
       })
     })
 

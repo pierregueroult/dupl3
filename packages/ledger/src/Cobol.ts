@@ -18,6 +18,18 @@ export interface AccountTypeTotals {
   readonly netWorth: Amount
 }
 
+export interface TrialRow {
+  readonly accountId: string
+  readonly debits: Amount
+  readonly credits: Amount
+  readonly balance: Amount
+}
+
+export interface TrialRows {
+  readonly accounts: ReadonlyArray<TrialRow>
+  readonly total: TrialRow
+}
+
 export interface ForecastRow {
   readonly accountId: string
   readonly month: string
@@ -69,6 +81,7 @@ export class Cobol extends Context.Service<Cobol, {
     csv: string,
     until: string
   ) => Effect.Effect<ReadonlyArray<ForecastRow>, CobolError>
+  readonly trialBalance: (csv: string) => Effect.Effect<TrialRows, CobolError>
   readonly amortize: (
     principal: string,
     annualRate: string,
@@ -115,6 +128,7 @@ export class Cobol extends Context.Service<Cobol, {
       yield* compile("spending.cob", bin("spending"))
       yield* compile("forecast.cob", bin("forecast"))
       yield* compile("amortize.cob", bin("amortize"))
+      yield* compile("trial.cob", bin("trial"))
 
       // Runs a compiled program and returns its stdout lines. Process
       // failures become CobolError; a subprocess that hangs is interrupted
@@ -289,6 +303,31 @@ export class Cobol extends Context.Service<Cobol, {
           )
         })
 
+      // Trial balance of postings CSV lines (`accountId,amount,flag`):
+      // `accountId,debits,credits,balance` per account then a `TOTAL` line.
+      const trialBalance = (csv: string) =>
+        Effect.gen(function*() {
+          const lines = yield* withInputFile(csv, (file) => run(ChildProcess.make(bin("trial"), [file])))
+          const rows = yield* parseOutput(() =>
+            lines
+              .filter((line) => line.trim() !== "")
+              .map((line): TrialRow => {
+                const [accountId, debits, credits, balance] = line.split(",")
+                return {
+                  accountId: accountId!.trim(),
+                  debits: fromString(debits!.trim()),
+                  credits: fromString(credits!.trim()),
+                  balance: fromString(balance!.trim())
+                }
+              })
+          )
+          const total = rows[rows.length - 1]
+          if (total === undefined || total.accountId !== "TOTAL") {
+            return yield* new CobolError({ reason: "trial.cob output has no TOTAL line" })
+          }
+          return { accounts: rows.slice(0, -1), total }
+        })
+
       // Loan amortization schedule: `month,payment,interest,capital,balance`.
       const amortize = (principal: string, annualRate: string, months: number) =>
         Effect.gen(function*() {
@@ -311,7 +350,7 @@ export class Cobol extends Context.Service<Cobol, {
           )
         })
 
-      return Cobol.of({ validateEntry, validateEntries, balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, amortize })
+      return Cobol.of({ validateEntry, validateEntries, balancesFromCsv, summary, spendingFromCsv, forecastFromCsv, trialBalance, amortize })
     })
   )
 }
