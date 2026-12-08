@@ -1,11 +1,13 @@
-import { format as formatAmount } from "@dupl3/ledger"
+import { type Amount, isNegative, isPositive } from "@dupl3/ledger"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Component, UiSchema } from "effect/ui"
+import { Component, UiSchema, type View } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { DoExportCsv, DoExportJson, DoImportCsv, DoPostEntry, DoReverse } from "../commands.ts"
 import { buildPostings } from "../entryForm.ts"
+import { formatMoney, total } from "../money.ts"
 import { LoadCategories, LoadEntries, LoadOverview } from "../queries.ts"
+import { ui } from "../ui.ts"
 
 const TransactionsMessage = UiSchema.TaggedEnum({
   UpdatedEntryDate: { value: Schema.String },
@@ -24,6 +26,13 @@ const TransactionsMessage = UiSchema.TaggedEnum({
   SucceededAction: { notice: Schema.String },
   FailedAction: { reason: Schema.String }
 })
+
+// The view is rebuilt on every keystroke in the form: the journal shows the
+// latest entries only, so a large import keeps typing smooth.
+const JOURNAL_ROWS = 100
+
+const latest = <E extends { readonly date: Date }>(entries: ReadonlyArray<E>): ReadonlyArray<E> =>
+  [...entries].sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, JOURNAL_ROWS)
 
 const TransactionsModel = Schema.Struct({
   refresh: Schema.Number,
@@ -118,93 +127,203 @@ const TransactionsDef = Html.component({
   view: (h, model) => {
     const accounts = AsyncResult.isSuccess(h.queries.overview) ? h.queries.overview.value.accounts : []
     const categories = AsyncResult.isSuccess(h.queries.categories) ? h.queries.categories.value : []
+    // Money moves between bank accounts and debts; categories are picked apart.
+    const moneyAccounts = accounts.filter((a) => a.type === "Asset" || a.type === "Liability")
+    const accountNames = new Map(accounts.map((a) => [a.id, a.name]))
+    // Money leaves the credited accounts for the debited ones.
+    const movement = (postings: ReadonlyArray<{ readonly accountId: string; readonly amount: Amount }>) => {
+      const names = (keep: (amount: Amount) => boolean) =>
+        postings.filter((p) => keep(p.amount)).map((p) => accountNames.get(p.accountId) ?? "Unknown account").join(", ")
+      return `${names(isNegative)} → ${names(isPositive)}`
+    }
+    const field = (label: string, control: View.Input<typeof TransactionsMessage.Type, never>) =>
+      h.label.class(ui.label).children(label, control)
     const accountOptions = (selected: string, onChange: (value: string) => typeof TransactionsMessage.Type) =>
       h.select
+        .class(ui.field)
         .attr("required", "true")
         .value(selected)
         .on("change", ({ value }) => onChange(value))
         .children(
-          h.option.attr("value", "").attr("disabled", "true").children("- account -"),
-          ...accounts.map((a) => h.option.attr("value", a.id).children(`${a.name} (${a.type})`))
+          h.option.attr("value", "").attr("disabled", "true").children("Choose an account"),
+          ...moneyAccounts.map((a) => h.option.attr("value", a.id).children(a.name))
         )
-    return h.div(
-      h.h1("Transactions"),
-      model.notice !== null && h.p.attr("role", "status").attr("aria-live", "polite").children(model.notice),
-      h.h2("Record an operation"),
-      h.form.on("submit", TransactionsMessage.SubmittedEntry()).children(
-        h.input
-          .attr("type", "date")
-          .attr("required", "true")
-          .value(model.entryDate)
-          .on("input", ({ value }) => TransactionsMessage.UpdatedEntryDate({ value })),
-        h.input
-          .attr("placeholder", "Description")
-          .attr("required", "true")
-          .value(model.entryDescription)
-          .on("input", ({ value }) => TransactionsMessage.UpdatedEntryDescription({ value })),
-        h.input
-          .attr("placeholder", "Amount (EUR), e.g. 12.50")
-          .attr("required", "true")
-          .attr("inputmode", "decimal")
-          .value(model.entryAmount)
-          .on("input", ({ value }) => TransactionsMessage.UpdatedEntryAmount({ value })),
-        h.select
-          .value(model.entryKind)
-          .on("change", ({ value }) => TransactionsMessage.UpdatedEntryKind({ value: value as "expense" | "income" | "transfer" }))
-          .children(
-            h.option.attr("value", "expense").children("Expense"),
-            h.option.attr("value", "income").children("Income"),
-            h.option.attr("value", "transfer").children("Transfer")
-          ),
-        accountOptions(model.entryAccountId, (value) => TransactionsMessage.UpdatedEntryAccount({ value })),
-        model.entryKind === "transfer"
-          ? accountOptions(model.entryOtherAccountId, (value) => TransactionsMessage.UpdatedEntryOtherAccount({ value }))
-          : h.select
-            .attr("required", "true")
-            .value(model.entryCategoryId)
-            .on("change", ({ value }) => TransactionsMessage.UpdatedEntryCategory({ value }))
-            .children(
-              h.option.attr("value", "").attr("disabled", "true").children("- category -"),
-              ...categories.map((c) => h.option.attr("value", c.id).children(c.name))
+    return h.div.class(ui.page).children(
+      h.header.class("flex flex-col gap-1").children(
+        h.h1.class(ui.pageTitle).children("Transactions"),
+        h.p.class(ui.pageLead).children("Every posted entry. Entries are never edited: a mistake is corrected by reversing it.")
+      ),
+      model.notice !== null &&
+        h.p
+          .class(model.notice.startsWith("Error") ? ui.errorNotice : ui.notice)
+          .attr("role", "status")
+          .attr("aria-live", "polite")
+          .children(model.notice),
+      h.div.class("grid grid-cols-1 items-start gap-4 lg:grid-cols-3").children(
+        h.section.class(ui.panel, "lg:col-span-2").children(
+          h.h2.class(ui.panelTitle).children("Record a transaction"),
+          h.form.class("grid grid-cols-1 gap-4 sm:grid-cols-2").on("submit", TransactionsMessage.SubmittedEntry()).children(
+            field(
+              "Type",
+              h.select
+                .class(ui.field)
+                .value(model.entryKind)
+                .on("change", ({ value }) =>
+                  TransactionsMessage.UpdatedEntryKind({ value: value as "expense" | "income" | "transfer" }))
+                .children(
+                  h.option.attr("value", "expense").children("Expense"),
+                  h.option.attr("value", "income").children("Income"),
+                  h.option.attr("value", "transfer").children("Transfer between accounts")
+                )
             ),
-        h.button.disabled(h.isRunning(DoPostEntry)).children("Post entry")
-      ),
-      h.h2("Import / export"),
-      h.p(h.code("CSV format: date,description,amount[,category]")),
-      h.form.children(
-        accountOptions(model.importAccountId, (value) => TransactionsMessage.UpdatedImportAccount({ value })),
-        h.input
-          .attr("type", "file")
-          .attr("accept", ".csv,text/csv")
-          .value("")
-          .on("change", ({ files }) =>
-            files.length > 0 && files[0] !== undefined ? TransactionsMessage.ChoseCsvFile({ file: files[0] }) : undefined)
-      ),
-      h.p(
-        h.button.disabled(h.isRunning(DoExportCsv)).on("click", TransactionsMessage.ExportedCsv()).children("Export entries.csv"),
-        " ",
-        h.button.disabled(h.isRunning(DoExportJson)).on("click", TransactionsMessage.ExportedJson()).children("Export full JSON")
-      ),
-      h.h2("Journal"),
-      AsyncResult.match(h.queries.entries, {
-        onInitial: () => h.p("Loading…"),
-        onFailure: () => h.p.attr("role", "alert").children("Couldn't load entries."),
-        onSuccess: ({ value }) =>
-          h.ul.attr("aria-label", "Entries").children(
-            value.map((entry) =>
-              h.li.key(entry.id).children(
-                `${entry.reconciled ? "✓ " : ""}${entry.date.toISOString().slice(0, 10)} - ${entry.description} - ${entry.postings.map((p) => formatAmount(p.amount)).join(" / ")}`,
-                entry.reverses === undefined
-                  ? h.button
-                    .attr("type", "button")
-                    .disabled(h.isRunning(DoReverse))
-                    .on("click", TransactionsMessage.ReversedEntry({ entryId: entry.id }))
-                    .children("Reverse")
-                  : h.span(" (reversal)")
-              )
+            field(
+              "Date",
+              h.input
+                .class(ui.field)
+                .attr("type", "date")
+                .attr("required", "true")
+                .value(model.entryDate)
+                .on("input", ({ value }) => TransactionsMessage.UpdatedEntryDate({ value }))
+            ),
+            h.div.class("sm:col-span-2").children(field(
+              "Description",
+              h.input
+                .class(ui.field)
+                .attr("placeholder", "Groceries")
+                .attr("required", "true")
+                .value(model.entryDescription)
+                .on("input", ({ value }) => TransactionsMessage.UpdatedEntryDescription({ value }))
+            )),
+            field(
+              "Amount (€)",
+              h.input
+                .class(ui.field, "tabular-nums")
+                .attr("placeholder", "12.50")
+                .attr("required", "true")
+                .attr("inputmode", "decimal")
+                .value(model.entryAmount)
+                .on("input", ({ value }) => TransactionsMessage.UpdatedEntryAmount({ value }))
+            ),
+            field(
+              model.entryKind === "transfer" ? "From account" : model.entryKind === "income" ? "Paid into" : "Paid from",
+              accountOptions(model.entryAccountId, (value) => TransactionsMessage.UpdatedEntryAccount({ value }))
+            ),
+            model.entryKind === "transfer"
+              ? field("To account", accountOptions(model.entryOtherAccountId, (value) => TransactionsMessage.UpdatedEntryOtherAccount({ value })))
+              : field(
+                "Category",
+                h.select
+                  .class(ui.field)
+                  .attr("required", "true")
+                  .value(model.entryCategoryId)
+                  .on("change", ({ value }) => TransactionsMessage.UpdatedEntryCategory({ value }))
+                  .children(
+                    h.option.attr("value", "").attr("disabled", "true").children("Choose a category"),
+                    ...categories.map((c) => h.option.attr("value", c.id).children(c.name))
+                  )
+              ),
+            h.div.class("flex items-end sm:col-span-2").children(
+              h.button.class(ui.primaryButton).disabled(h.isRunning(DoPostEntry)).children("Record transaction")
             )
           )
-      })
+        ),
+        h.section.class(ui.panel).children(
+          h.header.class("flex flex-col gap-0.5").children(
+            h.h2.class(ui.panelTitle).children("Import a bank statement"),
+            h.p.class(ui.panelNote).children("CSV with the columns date, description, amount and an optional category.")
+          ),
+          h.form.class("flex flex-col gap-4").children(
+            field("Into account", accountOptions(model.importAccountId, (value) => TransactionsMessage.UpdatedImportAccount({ value }))),
+            field(
+              "File",
+              h.input
+                .class(
+                  "block w-full text-sm text-muted",
+                  "file:mr-3 file:h-9 file:rounded-md file:border file:border-line-strong file:bg-surface file:px-3 file:text-sm file:font-medium file:text-ink hover:file:bg-sunken"
+                )
+                .attr("type", "file")
+                .attr("accept", ".csv,text/csv")
+                .value("")
+                .on("change", ({ files }) =>
+                  files.length > 0 && files[0] !== undefined ? TransactionsMessage.ChoseCsvFile({ file: files[0] }) : undefined)
+            )
+          ),
+          h.div.class("flex flex-col gap-2 border-t border-line pt-4").children(
+            h.p.class(ui.panelNote).children("Export"),
+            h.div.class("flex flex-wrap gap-2").children(
+              h.button
+                .class(ui.secondaryButton)
+                .attr("type", "button")
+                .disabled(h.isRunning(DoExportCsv))
+                .on("click", TransactionsMessage.ExportedCsv())
+                .children("Entries (CSV)"),
+              h.button
+                .class(ui.secondaryButton)
+                .attr("type", "button")
+                .disabled(h.isRunning(DoExportJson))
+                .on("click", TransactionsMessage.ExportedJson())
+                .children("Everything (JSON)")
+            )
+          )
+        )
+      ),
+      h.section.class(ui.panel).children(
+        h.h2.class(ui.panelTitle).children("Journal"),
+        AsyncResult.match(h.queries.entries, {
+          onInitial: () => h.p.class(ui.empty).children("Loading…"),
+          onFailure: () =>
+            h.p.class(ui.errorNotice).attr("role", "alert").children("Entries could not be loaded. Reload the page to try again."),
+          onSuccess: ({ value }) =>
+            value.length === 0
+              ? h.p.class(ui.empty).children("No transactions yet. Record one above or import a statement.")
+              : h.div.class("-mx-5 flex flex-col gap-3 overflow-x-auto").children(
+                value.length > JOURNAL_ROWS &&
+                  h.p.class(ui.panelNote, "px-5").children(
+                    `The ${JOURNAL_ROWS} most recent of ${value.length} entries. Export the entries to see them all.`
+                  ),
+                h.table.class(ui.table).children(
+                  h.thead(h.tr(
+                    h.th.class(ui.headCell, "pl-5").attr("scope", "col").children("Date"),
+                    h.th.class(ui.headCell).attr("scope", "col").children("Description"),
+                    h.th.class(ui.headCell).attr("scope", "col").children("Accounts"),
+                    h.th.class(ui.headNum).attr("scope", "col").children("Amount"),
+                    h.th.class(ui.headCell, "pr-5").attr("scope", "col").children(h.span.class("sr-only").children("Actions"))
+                  )),
+                  h.tbody(latest(value).map((entry) =>
+                    h.tr.key(entry.id).children(
+                      h.td.class(ui.cell, "whitespace-nowrap pl-5 text-muted tabular-nums").children(
+                        entry.date.toISOString().slice(0, 10)
+                      ),
+                      h.td.class(ui.cell).children(
+                        h.span.class("flex items-center gap-2").children(
+                          entry.description,
+                          entry.reconciled &&
+                            h.span.class("rounded-full bg-gain-soft px-2 py-0.5 text-xs text-gain").children("Reconciled"),
+                          entry.reverses !== undefined &&
+                            h.span.class("rounded-full bg-sunken px-2 py-0.5 text-xs text-muted").children("Reversal")
+                        )
+                      ),
+                      h.td.class(ui.cell, "text-muted").children(
+                        movement(entry.postings)
+                      ),
+                      h.td.class(ui.numCell, "whitespace-nowrap text-ink").children(
+                        `${formatMoney(total(entry.postings.filter((p) => isPositive(p.amount)).map((p) => p.amount)))} €`
+                      ),
+                      h.td.class(ui.cell, "pr-5 text-right").children(
+                        entry.reverses === undefined &&
+                          h.button
+                            .class(ui.linkButton)
+                            .attr("type", "button")
+                            .disabled(h.isRunning(DoReverse))
+                            .on("click", TransactionsMessage.ReversedEntry({ entryId: entry.id }))
+                            .children("Reverse")
+                      )
+                    )
+                  ))
+                )
+              )
+        })
+      )
     )
   }
 })

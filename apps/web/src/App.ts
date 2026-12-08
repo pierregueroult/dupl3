@@ -3,7 +3,7 @@ import { Command, Component, Head, Router, UiSchema } from "effect/ui"
 import { Html, HtmlHead } from "effect/ui/html"
 import { clearToken, makeApi } from "./api.ts"
 import { AccountsPage } from "./pages/Accounts.ts"
-import { Home } from "./pages/Home.ts"
+import { Dashboard } from "./pages/Dashboard.ts"
 import { LoginPage } from "./pages/Login.ts"
 import { TransactionsPage } from "./pages/Transactions.ts"
 import { AppRoute } from "./routes.ts"
@@ -29,6 +29,16 @@ class DoLogOut extends Command.Service<DoLogOut>()("app/DoLogOut", {
     )))
 }
 
+const navLink = <M>(h: Html.H<M>, href: string, label: string, current: boolean) =>
+  h.a
+    .class(
+      "rounded-md px-3 py-2 text-sm font-medium text-muted hover:bg-sunken hover:text-ink",
+      "aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent"
+    )
+    .attr("href", href)
+    .attr("aria-current", current ? "page" : undefined)
+    .children(label)
+
 const AppDef = Html.component({
   name: "App",
   props: Schema.Struct({ route: AppRoute }),
@@ -48,29 +58,45 @@ const AppDef = Html.component({
     Head.titleTemplate((title) => `${title} · Dupl3`),
     HtmlHead.lang("en")
   ],
-  view: (h, { route }) =>
-    h.div(
-      route._tag !== "Login" && h.header(
-        h.nav.attr("aria-label", "Main").children(
-          h.a.attr("href", AppRoute.Index.href()).children("Dupl3"),
-          " · ",
-          h.a.attr("href", AppRoute.Accounts.href()).children("Accounts"),
-          " · ",
-          h.a.attr("href", AppRoute.Transactions.href()).children("Transactions"),
-          " · ",
-          h.button.attr("type", "button").on("click", AppMessage.ClickedLogOut()).children("Log out")
-        )
+  view: (h, { route }) => {
+    const content = AppRoute.match(route, {
+      Index: (r) => Dashboard(h, { key: AppRoute.printPath(r) }),
+      Accounts: (r) => AccountsPage(h, { key: AppRoute.printPath(r) }),
+      Transactions: (r) => TransactionsPage(h, { key: AppRoute.printPath(r) }),
+      Login: (r) => LoginPage(h, { key: AppRoute.printPath(r) }),
+      NotFound: () => h.section(h.h1.class("text-2xl font-semibold").children("Page not found"))
+    })
+    if (route._tag === "Login") return h.main.class("min-h-screen").children(content)
+    return h.div.class("min-h-screen lg:flex").children(
+      h.header.class(
+        "flex flex-col gap-3 border-b border-line bg-surface px-4 py-3",
+        "lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:shrink-0 lg:gap-6 lg:border-r lg:border-b-0 lg:px-4 lg:py-6"
+      ).children(
+        h.div.class("flex items-center justify-between gap-4 lg:px-3").children(
+          h.a.class("text-lg font-semibold tracking-tight text-ink").attr("href", AppRoute.Index.href()).children(
+            "dupl",
+            h.span.class("text-accent").children("3")
+          ),
+          h.button
+            .class("text-sm text-muted hover:text-ink lg:hidden")
+            .attr("type", "button")
+            .on("click", AppMessage.ClickedLogOut())
+            .children("Log out")
+        ),
+        h.nav.class("flex gap-1 overflow-x-auto lg:flex-1 lg:flex-col").attr("aria-label", "Main").children(
+          navLink(h, AppRoute.Index.href(), "Overview", route._tag === "Index"),
+          navLink(h, AppRoute.Accounts.href(), "Accounts", route._tag === "Accounts"),
+          navLink(h, AppRoute.Transactions.href(), "Transactions", route._tag === "Transactions")
+        ),
+        h.button
+          .class("hidden rounded-md px-3 py-2 text-left text-sm text-muted hover:bg-sunken hover:text-ink lg:block")
+          .attr("type", "button")
+          .on("click", AppMessage.ClickedLogOut())
+          .children("Log out")
       ),
-      h.main(
-        AppRoute.match(route, {
-          Index: (r) => Home(h, { key: AppRoute.printPath(r) }),
-          Accounts: (r) => AccountsPage(h, { key: AppRoute.printPath(r) }),
-          Transactions: (r) => TransactionsPage(h, { key: AppRoute.printPath(r) }),
-          Login: (r) => LoginPage(h, { key: AppRoute.printPath(r) }),
-          NotFound: () => h.section(h.h1("Page not found"))
-        })
-      )
+      h.main.class("mx-auto w-full max-w-6xl px-4 py-6 sm:px-8 sm:py-8").children(content)
     )
+  }
 })
 
 export const App = Component.provide(AppDef, DoLogOut.layer)

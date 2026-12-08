@@ -8,7 +8,8 @@ import {
   EntryStatus,
   LedgerSummary,
   Loan,
-  RecurringPayment
+  RecurringPayment,
+  TrialBalance
 } from "@dupl3/ledger"
 import { Effect, Schema } from "effect"
 import { Query } from "effect/ui"
@@ -106,4 +107,13 @@ export class LoadLoans extends Query.Service<LoadLoans>()("app/Loans", {
 }) {
   static readonly layer = this.toLayer(Effect.map(makeApi, (api) => () =>
     api.get("/loans", Schema.Array(Loan)).pipe(Effect.orDie)))
+}
+
+export class LoadTrialBalance extends Query.Service<LoadTrialBalance>()("app/TrialBalance", {
+  args: { refresh: Schema.Number },
+  success: TrialBalance,
+  staleTime: "5 seconds"
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) => () =>
+    api.get("/trial-balance", TrialBalance).pipe(Effect.orDie)))
 }

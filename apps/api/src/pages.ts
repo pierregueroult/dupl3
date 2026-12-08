@@ -13,7 +13,7 @@ export const pagesLayer = (port: number) =>
     document: (page) =>
       `<!doctype html>
 <html ${page.htmlAttributes}>
-  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${page.head}</head>
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/client.css">${page.head}</head>
   <body ${page.bodyAttributes}>
     <div id="app">${page.html}</div>
     <script type="application/json" id="state">${HtmlServer.serializeState(page.state)}</script>

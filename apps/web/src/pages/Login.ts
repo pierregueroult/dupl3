@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Command, Component, Router, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
+import { ui } from "../ui.ts"
 
 const Nav = Router.navigable(AppRoute)
 
@@ -79,30 +80,49 @@ const LoginDef = Html.component({
     FailedAuth: ($, { reason }) => $.evolve({ error: reason })
   },
   view: (h, model) =>
-    h.div(
-      h.h1("Dupl3"),
-      h.form.on("submit", LoginMessage.SubmittedForm()).children(
-        h.input
-          .attr("type", "email")
-          .attr("placeholder", "Email")
-          .attr("autocomplete", "email")
-          .attr("required", "true")
-          .value(model.email)
-          .on("input", ({ value }) => LoginMessage.UpdatedEmail({ email: value })),
-        h.input
-          .attr("type", "password")
-          .attr("placeholder", "Password (min 8 chars)")
-          .attr("autocomplete", model.mode === "login" ? "current-password" : "new-password")
-          .attr("required", "true")
-          .value(model.password)
-          .on("input", ({ value }) => LoginMessage.UpdatedPassword({ password: value })),
-        h.button.disabled(h.isRunning(DoAuth)).children(
-          model.mode === "login" ? "Log in" : "Create account"
+    h.div.class("flex min-h-screen items-center justify-center px-4 py-12").children(
+      h.div.class("flex w-full max-w-sm flex-col gap-6").children(
+        h.div.class("flex flex-col gap-1").children(
+          h.p.class("text-lg font-semibold tracking-tight text-ink").children("dupl", h.span.class("text-accent").children("3")),
+          h.h1.class("text-2xl font-semibold tracking-tight text-ink").children(
+            model.mode === "login" ? "Log in to your books" : "Create your account"
+          ),
+          h.p.class(ui.pageLead).children("Double-entry accounting for your own money.")
         ),
-        h.button.attr("type", "button").on("click", LoginMessage.ToggledMode()).children(
-          model.mode === "login" ? "Need an account? Register" : "Have an account? Log in"
+        h.form.class(ui.panel, "gap-5 p-6").on("submit", LoginMessage.SubmittedForm()).children(
+          h.label.class(ui.label).children(
+            "Email",
+            h.input
+              .class(ui.field)
+              .attr("type", "email")
+              .attr("autocomplete", "email")
+              .attr("required", "true")
+              .value(model.email)
+              .on("input", ({ value }) => LoginMessage.UpdatedEmail({ email: value }))
+          ),
+          h.label.class(ui.label).children(
+            "Password",
+            h.input
+              .class(ui.field)
+              .attr("type", "password")
+              .attr("autocomplete", model.mode === "login" ? "current-password" : "new-password")
+              .attr("required", "true")
+              .attr("minlength", "8")
+              .value(model.password)
+              .on("input", ({ value }) => LoginMessage.UpdatedPassword({ password: value })),
+            model.mode === "register" && h.span.class("font-normal text-subtle").children("At least 8 characters.")
+          ),
+          model.error !== null && h.p.class(ui.errorNotice).attr("role", "alert").children(model.error),
+          h.button.class(ui.primaryButton, "w-full").disabled(h.isRunning(DoAuth)).children(
+            model.mode === "login" ? "Log in" : "Create account"
+          )
         ),
-        model.error !== null && h.p.attr("role", "alert").children(model.error)
+        h.p.class("text-center text-sm text-muted").children(
+          model.mode === "login" ? "No account yet? " : "Already have an account? ",
+          h.button.class(ui.linkButton).attr("type", "button").on("click", LoginMessage.ToggledMode()).children(
+            model.mode === "login" ? "Create one" : "Log in"
+          )
+        )
       )
     )
 })

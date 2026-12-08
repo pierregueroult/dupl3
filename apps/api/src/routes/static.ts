@@ -18,6 +18,7 @@ const fileFromDist = (relative: string) =>
 
 export const StaticRoutes = HttpRouter.addAll([
   HttpRouter.route("GET", "/client.js", fileFromDist("client.js")),
+  HttpRouter.route("GET", "/client.css", fileFromDist("client.css")),
   HttpRouter.route("GET", "/assets/:name", assetParam.pipe(
     Effect.flatMap(({ name }) => fileFromDist(`assets/${name}`)),
     Effect.orElseSucceed(() => notFound)
