@@ -1,4 +1,13 @@
-import { type Amount, ImportPreview, type StatementFormat as Format, StatementFormat, isNegative, isPositive, ruleMatcher } from "@dupl3/ledger"
+import {
+  type Amount,
+  ImportPreview,
+  type StatementFormat as Format,
+  StatementFormat,
+  isLoanEntryKey,
+  isNegative,
+  isPositive,
+  ruleMatcher
+} from "@dupl3/ledger"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema, type View } from "effect/ui"
@@ -16,7 +25,7 @@ import {
 import { buildPostings } from "../entryForm.ts"
 import { formatMoney, total } from "../money.ts"
 import { counted } from "../plural.ts"
-import { LoadCategories, LoadEntries, LoadOverview, LoadRules } from "../queries.ts"
+import { LoadCategories, LoadEntries, LoadLoans, LoadOverview, LoadRules } from "../queries.ts"
 import { ui } from "../ui.ts"
 
 const TransactionsMessage = UiSchema.TaggedEnum({
@@ -105,6 +114,10 @@ const TransactionsDef = Html.component({
     },
     rules: {
       query: LoadRules,
+      args: ({ model }) => ({ refresh: model.refresh })
+    },
+    loans: {
+      query: LoadLoans,
       args: ({ model }) => ({ refresh: model.refresh })
     }
   }
@@ -235,6 +248,10 @@ const TransactionsDef = Html.component({
     // Money moves between bank accounts and debts; categories are picked apart.
     const moneyAccounts = accounts.filter((a) => a.type === "Asset" || a.type === "Liability")
     const accountNames = new Map(accounts.map((a) => [a.id, a.name]))
+    // A loan's drawing and repayments follow its schedule: they are not reversed.
+    const loans = AsyncResult.isSuccess(h.queries.loans) ? h.queries.loans.value : []
+    const reversible = (entry: { readonly reverses?: string | undefined; readonly idempotencyKey?: string | undefined }) =>
+      entry.reverses === undefined && !loans.some((loan) => isLoanEntryKey(loan.id, entry.idempotencyKey))
     // Money leaves the credited accounts for the debited ones.
     const movement = (postings: ReadonlyArray<{ readonly accountId: string; readonly amount: Amount }>) => {
       const names = (keep: (amount: Amount) => boolean) =>
@@ -547,7 +564,7 @@ const TransactionsDef = Html.component({
                             .disabled(h.isRunning(DoSetReconciled))
                             .on("click", TransactionsMessage.SetReconciled({ entryId: entry.id, reconciled: !entry.reconciled }))
                             .children(entry.reconciled ? "Unreconcile" : "Reconcile"),
-                          entry.reverses === undefined &&
+                          reversible(entry) &&
                             h.button
                               .class(ui.linkButton)
                               .attr("type", "button")
@@ -571,6 +588,7 @@ export const TransactionsPage = Component.provide(TransactionsDef, [
   LoadOverview.layer,
   LoadCategories.layer,
   LoadRules.layer,
+  LoadLoans.layer,
   DoPostEntry.layer,
   DoReverse.layer,
   DoSetReconciled.layer,

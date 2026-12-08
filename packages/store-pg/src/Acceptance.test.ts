@@ -214,8 +214,12 @@ test("PG: loans fall due monthly and are processed once", async () => {
     const runs = yield* Effect.all([ledger.processLoans(now), ledger.processLoans(now)], { concurrency: "unbounded" })
     expect(runs[0]!.count + runs[1]!.count).toBe(2)
     expect((yield* ledger.listLoans)[0]!.paidMonths).toBe(2)
-    // Drawing + 2 installments.
-    expect((yield* ledger.listEntries).length).toBe(3)
+    // Drawing + 2 installments, none of which can be reversed.
+    const entries = yield* ledger.listEntries
+    expect(entries.length).toBe(3)
+    for (const entry of entries) {
+      expect((yield* Effect.flip(ledger.reverse(entry.id)))._tag).toBe("InvalidEntry")
+    }
   }))
 })
 

@@ -481,6 +481,46 @@ test("loan: processLoans posts due installments, reduces the debt, is idempotent
   }))
 })
 
+test("loan: its drawing and repayments cannot be reversed, other entries can", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking, expense } = yield* setup
+    const loan = yield* ledger.createLoan({ name: "Car", principal: Amount.fromString("10000"), annualRate: Amount.fromString("0.06"), months: 12, accountId: checking.id })
+    yield* ledger.processLoans(installmentDueDate(loan.startDate, 1))
+    const entries = yield* ledger.listEntries
+    const drawing = entries.find((e) => e.postings.some((p) => p.accountId === loan.liabilityAccountId && Amount.isNegative(p.amount)))!
+    const repayment = entries.find((e) => e.postings.some((p) => p.accountId === loan.interestAccountId))!
+    for (const entry of [drawing, repayment]) {
+      const refused = yield* Effect.flip(ledger.reverse(entry.id))
+      expect(refused._tag).toBe("InvalidEntry")
+    }
+    expect((yield* ledger.listEntries).length).toBe(entries.length)
+    const groceries = yield* ledger.post({
+      date: new Date(),
+      description: "Groceries",
+      postings: [
+        { accountId: expense.id, amount: Amount.fromString("20") },
+        { accountId: checking.id, amount: Amount.fromString("-20") }
+      ]
+    })
+    const reversal = yield* ledger.reverse(groceries.id)
+    expect(reversal.reverses).toBe(groceries.id)
+    // A client cannot take a key of the ledger's own entries.
+    for (const key of [`loan:${loan.id}:2`, "recurring:x:2026-01-01", "import:x:1"]) {
+      const refused = yield* Effect.flip(ledger.post({
+        date: new Date(),
+        description: "Squat",
+        idempotencyKey: key,
+        postings: [
+          { accountId: expense.id, amount: Amount.fromString("1") },
+          { accountId: checking.id, amount: Amount.fromString("-1") }
+        ]
+      }))
+      expect(refused._tag).toBe("InvalidEntry")
+    }
+    expect((yield* ledger.processLoans(installmentDueDate(loan.startDate, 2))).count).toBe(1)
+  }))
+})
+
 test("spendingByCategory returns non-zero category totals for the month (COBOL)", async () => {
   await withLedger(Effect.gen(function*() {
     const { ledger, checking } = yield* setup

@@ -2,7 +2,7 @@ import { Effect } from "effect"
 import type { Account } from "../Account.ts"
 import * as Amount from "../Amount.ts"
 import type { JournalEntry } from "../Entry.ts"
-import { InvalidLoan, type Loan, type NewLoan, installmentDueDate, installmentKey, validateNewLoan } from "../Loan.ts"
+import { InvalidLoan, type Loan, type NewLoan, drawingKey, installmentDueDate, installmentKey, validateNewLoan } from "../Loan.ts"
 import {
   InvalidRecurring,
   type NewRecurringPayment,
@@ -128,7 +128,8 @@ export const makeSchedules = (
         postings: [
           { accountId: asset.id, amount: input.principal },
           { accountId: liabilityAccount.id, amount: Amount.negate(input.principal) }
-        ]
+        ],
+        idempotencyKey: drawingKey(loan.id)
       }
       // The liability account does not exist yet: validate the drawing's
       // amounts and balance directly with COBOL.

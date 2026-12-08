@@ -87,3 +87,9 @@ export const installmentDueDate = (startDate: Date, n: number): Date =>
   occurrence(startDate.getUTCDate(), startDate.getUTCFullYear(), startDate.getUTCMonth() + n)
 
 export const installmentKey = (loanId: string, n: number): string => `loan:${loanId}:${n}`
+export const drawingKey = (loanId: string): string => `loan:${loanId}:drawing`
+
+// Whether an entry's idempotency key marks it as the drawing or an
+// installment of the loan: those follow the loan's stored schedule.
+export const isLoanEntryKey = (loanId: string, key: string | undefined): boolean =>
+  key !== undefined && key.startsWith(`loan:${loanId}:`)
