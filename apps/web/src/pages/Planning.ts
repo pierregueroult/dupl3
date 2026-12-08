@@ -1,4 +1,4 @@
-import { type Account, type Amount, isNegative } from "@dupl3/ledger"
+import { type Account, isNegative } from "@dupl3/ledger"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema, type View } from "effect/ui"
@@ -15,10 +15,22 @@ import {
 } from "../commands.ts"
 import { loanView } from "../dashboardData.ts"
 import { normalizeAmount } from "../entryForm.ts"
-import { formatMoney } from "../money.ts"
+import { Feedback, answerIn, failure } from "../feedback.ts"
 import { parseDayOfMonth, parseLoanMonths, percentToRate, ratePercent } from "../planningForm.ts"
 import { LoadBudgets, LoadCategories, LoadLoans, LoadOverview, LoadRecurring, LoadRules, currentMonth } from "../queries.ts"
+import { AppRoute } from "../routes.ts"
 import { ui } from "../ui.ts"
+import { asChoices, viewKit } from "../view.ts"
+
+export const PlanningTab = Schema.Literals(["categories", "budgets", "recurring", "loans"])
+export type PlanningTab = typeof PlanningTab.Type
+
+const tabs: ReadonlyArray<{ readonly tab: PlanningTab; readonly label: string; readonly href: string }> = [
+  { tab: "categories", label: "Categories and rules", href: AppRoute.Planning.href() },
+  { tab: "budgets", label: "Budgets", href: AppRoute.PlanningBudgets.href() },
+  { tab: "recurring", label: "Recurring payments", href: AppRoute.PlanningRecurring.href() },
+  { tab: "loans", label: "Loans", href: AppRoute.PlanningLoans.href() }
+]
 
 const Field = Schema.Literals([
   "categoryName",
@@ -51,14 +63,13 @@ const PlanningMessage = UiSchema.TaggedEnum({
   SubmittedRecurring: {},
   StoppedRecurring: { recurringId: Schema.String },
   SubmittedLoan: {},
-  SucceededAction: { notice: Schema.String },
-  FailedAction: { reason: Schema.String }
+  Answered: { feedback: Feedback }
 })
 type PlanningMessage = typeof PlanningMessage.Type
 
 const PlanningModel = Schema.Struct({
   refresh: Schema.Number,
-  notice: Schema.NullOr(Schema.String),
+  feedback: Schema.NullOr(Feedback),
   categoryName: Schema.String,
   categoryKind: Schema.String,
   budgetCategoryId: Schema.String,
@@ -78,11 +89,34 @@ const PlanningModel = Schema.Struct({
   loanAccountId: Schema.String
 })
 
+// Where each answer shows: beside the form that was sent, or above the
+// table whose row was acted on.
+const Area = {
+  category: "category",
+  rule: "rule",
+  rules: "rules",
+  budget: "budget",
+  budgets: "budgets",
+  recurring: "recurring",
+  recurringList: "recurring-list",
+  loan: "loan"
+} as const
+
+// The fields a successful form submission empties; choices stay.
+const clearedOnSuccess: Partial<Record<string, Partial<Record<Field, string>>>> = {
+  [Area.category]: { categoryName: "" },
+  [Area.rule]: { rulePattern: "" },
+  [Area.budget]: { budgetAmount: "" },
+  [Area.recurring]: { recurringDescription: "", recurringAmount: "", recurringDay: "" },
+  [Area.loan]: { loanName: "", loanPrincipal: "", loanRate: "", loanMonths: "" }
+}
+
 const dayName = (date: Date): string =>
   date.toLocaleString("en", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
 
 const PlanningDef = Html.component({
   name: "Planning",
+  props: Schema.Struct({ tab: PlanningTab }),
   model: PlanningModel,
   message: PlanningMessage,
   queries: {
@@ -96,7 +130,7 @@ const PlanningDef = Html.component({
 }).make({
   init: () => ({
     refresh: 0,
-    notice: null,
+    feedback: null,
     categoryName: "",
     categoryKind: "Expense",
     budgetCategoryId: "",
@@ -121,60 +155,61 @@ const PlanningDef = Html.component({
       $.run(DoCreateCategory.make({
         name: $.model.categoryName.trim(),
         accountType: $.model.categoryKind === "Income" ? "Income" : "Expense"
-      })),
+      }).pipe(answerIn(Area.category))),
     SubmittedBudget: ($) => {
       const amount = normalizeAmount($.model.budgetAmount)
-      if (amount === undefined) return $.evolve({ notice: "Error: enter a positive monthly amount, e.g. 300." })
-      return $.run(DoSetBudget.make({ categoryId: $.model.budgetCategoryId, amount }))
+      if (amount === undefined) return $.evolve({ feedback: failure(Area.budget, "Enter a positive monthly amount, e.g. 300.") })
+      return $.run(DoSetBudget.make({ categoryId: $.model.budgetCategoryId, amount }).pipe(answerIn(Area.budget)))
     },
-    RemovedBudget: ($, { budgetId }) => $.run(DoRemoveBudget.make({ budgetId })),
-    SubmittedRule: ($) => $.run(DoSetRule.make({ pattern: $.model.rulePattern.trim(), categoryId: $.model.ruleCategoryId })),
-    RemovedRule: ($, { ruleId }) => $.run(DoRemoveRule.make({ ruleId })),
+    RemovedBudget: ($, { budgetId }) => $.run(DoRemoveBudget.make({ budgetId }).pipe(answerIn(Area.budgets))),
+    SubmittedRule: ($) =>
+      $.run(
+        DoSetRule.make({ pattern: $.model.rulePattern.trim(), categoryId: $.model.ruleCategoryId }).pipe(answerIn(Area.rule))
+      ),
+    RemovedRule: ($, { ruleId }) => $.run(DoRemoveRule.make({ ruleId }).pipe(answerIn(Area.rules))),
     SubmittedRecurring: ($) => {
       const m = $.model
       const amount = normalizeAmount(m.recurringAmount)
-      if (amount === undefined) return $.evolve({ notice: "Error: enter a positive amount, e.g. 39.99." })
+      if (amount === undefined) return $.evolve({ feedback: failure(Area.recurring, "Enter a positive amount, e.g. 39.99.") })
       const dayOfMonth = parseDayOfMonth(m.recurringDay)
-      if (dayOfMonth === undefined) return $.evolve({ notice: "Error: the day of the month goes from 1 to 31." })
+      if (dayOfMonth === undefined) {
+        return $.evolve({ feedback: failure(Area.recurring, "The day of the month goes from 1 to 31.") })
+      }
       return $.run(DoAddRecurring.make({
         description: m.recurringDescription.trim(),
         amount: m.recurringDirection === "in" ? amount : `-${amount}`,
         accountId: m.recurringAccountId,
         categoryId: m.recurringCategoryId,
         dayOfMonth
-      }))
+      }).pipe(answerIn(Area.recurring)))
     },
-    StoppedRecurring: ($, { recurringId }) => $.run(DoStopRecurring.make({ recurringId })),
+    StoppedRecurring: ($, { recurringId }) =>
+      $.run(DoStopRecurring.make({ recurringId }).pipe(answerIn(Area.recurringList))),
     SubmittedLoan: ($) => {
       const m = $.model
       const principal = normalizeAmount(m.loanPrincipal)
-      if (principal === undefined) return $.evolve({ notice: "Error: enter the amount borrowed, e.g. 15000." })
+      if (principal === undefined) return $.evolve({ feedback: failure(Area.loan, "Enter the amount borrowed, e.g. 15000.") })
       const annualRate = percentToRate(m.loanRate)
       if (annualRate === undefined) {
-        return $.evolve({ notice: "Error: enter the yearly rate in percent, e.g. 3.875 (at most 4 decimals)." })
+        return $.evolve({ feedback: failure(Area.loan, "Enter the yearly rate in percent, e.g. 3.875 (at most 4 decimals).") })
       }
       const months = parseLoanMonths(m.loanMonths)
-      if (months === undefined) return $.evolve({ notice: "Error: the duration is a number of months, from 1 to 1200." })
-      return $.run(DoCreateLoan.make({ name: m.loanName.trim(), principal, annualRate, months, accountId: m.loanAccountId }))
+      if (months === undefined) {
+        return $.evolve({ feedback: failure(Area.loan, "The duration is a number of months, from 1 to 1200.") })
+      }
+      return $.run(
+        DoCreateLoan.make({ name: m.loanName.trim(), principal, annualRate, months, accountId: m.loanAccountId }).pipe(
+          answerIn(Area.loan)
+        )
+      )
     },
-    SucceededAction: ($, { notice }) =>
-      $.evolve({
-        notice,
-        refresh: $.model.refresh + 1,
-        categoryName: "",
-        budgetAmount: "",
-        rulePattern: "",
-        recurringDescription: "",
-        recurringAmount: "",
-        recurringDay: "",
-        loanName: "",
-        loanPrincipal: "",
-        loanRate: "",
-        loanMonths: ""
-      }),
-    FailedAction: ($, { reason }) => $.evolve({ notice: `Error: ${reason}` })
+    Answered: ($, { feedback }) =>
+      feedback.failed
+        ? $.evolve({ feedback })
+        : $.evolve({ feedback, refresh: $.model.refresh + 1, ...clearedOnSuccess[feedback.area] })
   },
   view: (h, model) => {
+    const kit = viewKit(h)
     const accounts: ReadonlyArray<Account> = AsyncResult.isSuccess(h.queries.overview) ? h.queries.overview.value.accounts : []
     const categories = AsyncResult.isSuccess(h.queries.categories) ? h.queries.categories.value : []
     const accountById = new Map(accounts.map((a) => [a.id, a]))
@@ -187,75 +222,41 @@ const PlanningDef = Html.component({
     // Lists name accounts and sort categories by kind: they wait for both.
     const namesLoaded = AsyncResult.isSuccess(h.queries.overview) && AsyncResult.isSuccess(h.queries.categories)
 
-    const edit = (field: Field) => ({ value }: { readonly value: string }) => PlanningMessage.EditedField({ field, value })
-    const money = (amount: Amount) => h.span.class("tabular-nums whitespace-nowrap").children(`${formatMoney(amount)} €`)
+    const edit = (field: Field) => (value: string) => PlanningMessage.EditedField({ field, value })
+    const tab = h.props.tab
+    type Child = View.Input<PlanningMessage, never>
 
-    const field = (label: string, control: View.Input<PlanningMessage, never>, wide = false) =>
-      h.label.class(ui.label, wide && "sm:col-span-2").children(label, control)
-    const text = (name: Field, value: string, placeholder: string, extra?: { readonly inputmode?: string }) =>
-      h.input
-        .class(ui.field)
-        .attr("required", "true")
-        .attr("placeholder", placeholder)
-        .attr("inputmode", extra?.inputmode)
-        .value(value)
-        .on("input", edit(name))
-    const choice = (
-      name: Field,
-      value: string,
-      prompt: string | undefined,
-      options: ReadonlyArray<{ readonly value: string; readonly label: string }>
-    ) =>
-      h.select.class(ui.field).attr("required", "true").value(value).on("change", edit(name)).children(
-        prompt !== undefined && h.option.attr("value", "").attr("disabled", "true").children(prompt),
-        ...options.map((o) => h.option.attr("value", o.value).children(o.label))
-      )
-    const asOptions = (items: ReadonlyArray<{ readonly id: string; readonly name: string }>) =>
-      items.map((i) => ({ value: i.id, label: i.name }))
+    // A list (two thirds) and the form that adds to it (one third).
+    const section = (list: Child, form: Child) =>
+      h.div.class("grid grid-cols-1 items-start gap-4 lg:grid-cols-3").children(list, form)
 
-    const formBlock = (
+    const form = (
       title: string,
       onSubmit: PlanningMessage,
       running: boolean,
       submitLabel: string,
-      ...fields: ReadonlyArray<View.Input<PlanningMessage, never>>
+      area: string,
+      ...fields: ReadonlyArray<Child>
     ) =>
-      h.form.class("flex flex-col gap-4 border-t border-line pt-4").on("submit", onSubmit).children(
-        h.h3.class("text-xs font-medium text-subtle").children(title),
-        h.div.class("grid grid-cols-1 gap-4 sm:grid-cols-2").children(...fields),
-        h.div.children(h.button.class(ui.primaryButton).disabled(running).children(submitLabel))
-      )
-
-    const panel = (title: string, note: string, wide: boolean, ...body: ReadonlyArray<View.Input<PlanningMessage, never>>) =>
-      h.section.class(ui.panel, wide && "lg:col-span-2").children(
-        h.header.class("flex flex-col gap-0.5").children(
-          h.h2.class(ui.panelTitle).children(title),
-          h.p.class(ui.panelNote).children(note)
-        ),
-        ...body
-      )
-
-    const loadingText = () => h.p.class(ui.empty).children("Loading…")
-    const loadFailed = (what: string) =>
-      h.p.class(ui.errorNotice).attr("role", "alert").children(`${what} could not be loaded. Reload the page to try again.`)
-    const tableHead = (...labels: ReadonlyArray<{ readonly label: string; readonly numeric?: boolean }>) =>
-      h.thead(h.tr(
-        ...labels.map((l, i) =>
-          h.th
-            .class(l.numeric === true ? ui.headNum : ui.headCell, i === 0 && "pl-5", i === labels.length - 1 && "pr-5")
-            .attr("scope", "col")
-            .children(l.label)
+      kit.panel(
+        title,
+        undefined,
+        false,
+        h.form.class("flex flex-col gap-4").on("submit", onSubmit).children(
+          ...fields,
+          kit.submitRow(submitLabel, running, model.feedback, area)
         )
-      ))
-    const removeButton = (label: string, running: boolean, message: PlanningMessage) =>
-      h.button.class(ui.linkButton).attr("type", "button").disabled(running).on("click", message).children(label)
+      )
 
-    // ---- Categories -------------------------------------------------------
+    const listPanel = (title: string, note: string, area: string | undefined, body: Child) =>
+      kit.panel(title, note, "lg:col-span-2", area !== undefined && kit.feedback(model.feedback, area), body)
+
+    // ---- Categories and rules -------------------------------------------
     const categoryList = (title: string, items: ReadonlyArray<{ readonly id: string; readonly name: string }>) =>
       h.div.class("flex flex-col gap-2").children(
         h.h3.class("text-xs font-medium text-subtle").children(title),
         items.length === 0
-          ? h.p.class(ui.empty).children("None yet.")
+          ? kit.empty("None yet.")
           : h.ul.class("flex flex-wrap gap-2").children(
             items.map((c) =>
               h.li.key(c.id).class("rounded-full border border-line bg-sunken px-3 py-1 text-sm text-ink").children(c.name)
@@ -263,251 +264,291 @@ const PlanningDef = Html.component({
           )
       )
 
-    const categoriesPanel = panel(
-      "Categories",
-      "What you spend on and where your money comes from.",
-      false,
-      AsyncResult.match(h.queries.categories, {
-        onInitial: loadingText,
-        onFailure: () => loadFailed("Categories"),
-        onSuccess: () =>
-          !namesLoaded ? loadingText() : h.div.class("flex flex-col gap-4").children(
-            categoryList("Spending", expenseCategories),
-            categoryList("Income", incomeCategories)
+    const categoriesTab = (): ReadonlyArray<Child> => [
+      section(
+        listPanel(
+          "Categories",
+          "What you spend on and where your money comes from.",
+          undefined,
+          AsyncResult.match(h.queries.categories, {
+            onInitial: kit.loading,
+            onFailure: () => kit.loadFailed("Categories"),
+            onSuccess: () =>
+              !namesLoaded ? kit.loading() : h.div.class("flex flex-col gap-4").children(
+                categoryList("Spending", expenseCategories),
+                categoryList("Income", incomeCategories)
+              )
+          })
+        ),
+        form(
+          "New category",
+          PlanningMessage.SubmittedCategory(),
+          h.isRunning(DoCreateCategory),
+          "Create category",
+          Area.category,
+          kit.field("Name", kit.textInput(model.categoryName, edit("categoryName"), { placeholder: "Groceries" })),
+          kit.field(
+            "Kind",
+            kit.select(model.categoryKind, edit("categoryKind"), [
+              { value: "Expense", label: "Spending" },
+              { value: "Income", label: "Income" }
+            ])
           )
-      }),
-      formBlock(
-        "New category",
-        PlanningMessage.SubmittedCategory(),
-        h.isRunning(DoCreateCategory),
-        "Create category",
-        field("Name", text("categoryName", model.categoryName, "Groceries")),
-        field(
-          "Kind",
-          choice("categoryKind", model.categoryKind, undefined, [
-            { value: "Expense", label: "Spending" },
-            { value: "Income", label: "Income" }
-          ])
         )
-      )
-    )
-
-    // ---- Budgets ----------------------------------------------------------
-    const budgetsPanel = panel(
-      "Monthly budgets",
-      "A spending limit per category, renewed every month.",
-      false,
-      AsyncResult.match(h.queries.budgets, {
-        onInitial: loadingText,
-        onFailure: () => loadFailed("Budgets"),
-        onSuccess: ({ value }) =>
-          value.length === 0
-            ? h.p.class(ui.empty).children("No budgets yet. Set one below to follow a category on the overview.")
-            : h.div.class("-mx-5 overflow-x-auto").children(
-              h.table.class(ui.table).children(
-                tableHead({ label: "Category" }, { label: "Budget", numeric: true }, { label: "Spent this month", numeric: true }, { label: "" }),
-                h.tbody(value.map((b) =>
-                  h.tr.key(b.budgetId).children(
-                    h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(b.name),
-                    h.td.class(ui.numCell).children(money(b.amount)),
-                    h.td.class(ui.numCell, isNegative(b.remaining) ? "text-loss" : "text-ink").children(money(b.spent)),
-                    h.td.class(ui.cell, "pr-5 text-right").children(
-                      removeButton("Remove", h.isRunning(DoRemoveBudget), PlanningMessage.RemovedBudget({ budgetId: b.budgetId }))
+      ),
+      section(
+        listPanel(
+          "Categorization rules",
+          "Imported transactions whose description contains the text go to the category, and the transaction form suggests it. Case and accents do not matter; the longest matching text wins.",
+          Area.rules,
+          AsyncResult.match(h.queries.rules, {
+            onInitial: kit.loading,
+            onFailure: () => kit.loadFailed("Rules"),
+            onSuccess: ({ value }) =>
+              !namesLoaded ? kit.loading() : value.length === 0
+                ? kit.empty("No rules yet. Add one, for instance \"carrefour\" for Groceries.")
+                : kit.table(
+                  [{ label: "Description contains" }, { label: "Category" }, { label: "" }],
+                  value.map((r) =>
+                    h.tr.key(r.id).children(
+                      h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(r.pattern),
+                      h.td.class(ui.cell, "text-muted").children(categoryName.get(r.categoryId) ?? "Unknown category"),
+                      h.td.class(ui.cell, "pr-5 text-right").children(
+                        kit.linkButton("Remove", h.isRunning(DoRemoveRule), PlanningMessage.RemovedRule({ ruleId: r.id }))
+                      )
                     )
                   )
-                ))
-              )
-            )
-      }),
-      formBlock(
-        "Set a budget",
-        PlanningMessage.SubmittedBudget(),
-        h.isRunning(DoSetBudget),
-        "Save budget",
-        field("Category", choice("budgetCategoryId", model.budgetCategoryId, "Choose a category", asOptions(expenseCategories))),
-        field("Per month (€)", text("budgetAmount", model.budgetAmount, "300", { inputmode: "decimal" }))
-      )
-    )
-
-    // ---- Categorization rules ---------------------------------------------
-    const rulesPanel = panel(
-      "Categorization rules",
-      "Imported transactions whose description contains the text go to the category, and the transaction form suggests it. Case and accents do not matter; the longest matching text wins.",
-      true,
-      AsyncResult.match(h.queries.rules, {
-        onInitial: loadingText,
-        onFailure: () => loadFailed("Rules"),
-        onSuccess: ({ value }) =>
-          !namesLoaded ? loadingText() : value.length === 0
-            ? h.p.class(ui.empty).children("No rules yet. Add one below, for instance \"carrefour\" for Groceries.")
-            : h.div.class("-mx-5 overflow-x-auto").children(
-              h.table.class(ui.table).children(
-                tableHead({ label: "Description contains" }, { label: "Category" }, { label: "" }),
-                h.tbody(value.map((r) =>
-                  h.tr.key(r.id).children(
-                    h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(r.pattern),
-                    h.td.class(ui.cell, "text-muted").children(categoryName.get(r.categoryId) ?? "Unknown category"),
-                    h.td.class(ui.cell, "pr-5 text-right").children(
-                      removeButton("Remove", h.isRunning(DoRemoveRule), PlanningMessage.RemovedRule({ ruleId: r.id }))
-                    )
-                  )
-                ))
-              )
-            )
-      }),
-      formBlock(
-        "Add a rule",
-        PlanningMessage.SubmittedRule(),
-        h.isRunning(DoSetRule),
-        "Save rule",
-        field("Description contains", text("rulePattern", model.rulePattern, "carrefour")),
-        field(
-          "Category",
-          h.select.class(ui.field).attr("required", "true").value(model.ruleCategoryId).on("change", edit("ruleCategoryId")).children(
-            h.option.attr("value", "").attr("disabled", "true").children("Choose a category"),
-            h.optgroup.attr("label", "Spending").children(...expenseCategories.map((c) => h.option.attr("value", c.id).children(c.name))),
-            h.optgroup.attr("label", "Income").children(...incomeCategories.map((c) => h.option.attr("value", c.id).children(c.name)))
+                )
+          })
+        ),
+        form(
+          "Add a rule",
+          PlanningMessage.SubmittedRule(),
+          h.isRunning(DoSetRule),
+          "Save rule",
+          Area.rule,
+          kit.field("Description contains", kit.textInput(model.rulePattern, edit("rulePattern"), { placeholder: "carrefour" })),
+          kit.field(
+            "Category",
+            kit.groupedSelect(model.ruleCategoryId, edit("ruleCategoryId"), [
+              { label: "Spending", choices: asChoices(expenseCategories) },
+              { label: "Income", choices: asChoices(incomeCategories) }
+            ], "Choose a category")
           )
         )
       )
-    )
+    ]
 
-    // ---- Recurring payments -----------------------------------------------
+    // ---- Budgets ------------------------------------------------------------
+    const budgetsTab = (): ReadonlyArray<Child> => [
+      section(
+        listPanel(
+          "Monthly budgets",
+          "A spending limit per category, renewed every month.",
+          Area.budgets,
+          AsyncResult.match(h.queries.budgets, {
+            onInitial: kit.loading,
+            onFailure: () => kit.loadFailed("Budgets"),
+            onSuccess: ({ value }) =>
+              value.length === 0
+                ? kit.empty("No budgets yet. Set one to follow a category on the overview.")
+                : kit.table(
+                  [{ label: "Category" }, { label: "Budget", numeric: true }, { label: "Spent this month", numeric: true }, { label: "" }],
+                  value.map((b) =>
+                    h.tr.key(b.budgetId).children(
+                      h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(b.name),
+                      h.td.class(ui.numCell).children(kit.money(b.amount)),
+                      h.td.class(ui.numCell, isNegative(b.remaining) ? "text-loss" : "text-ink").children(kit.money(b.spent)),
+                      h.td.class(ui.cell, "pr-5 text-right").children(
+                        kit.linkButton("Remove", h.isRunning(DoRemoveBudget), PlanningMessage.RemovedBudget({ budgetId: b.budgetId }))
+                      )
+                    )
+                  )
+                )
+          })
+        ),
+        form(
+          "Set a budget",
+          PlanningMessage.SubmittedBudget(),
+          h.isRunning(DoSetBudget),
+          "Save budget",
+          Area.budget,
+          kit.field(
+            "Category",
+            kit.select(model.budgetCategoryId, edit("budgetCategoryId"), asChoices(expenseCategories), "Choose a category")
+          ),
+          kit.field(
+            "Per month (€)",
+            kit.textInput(model.budgetAmount, edit("budgetAmount"), { placeholder: "300", inputmode: "decimal" })
+          )
+        )
+      )
+    ]
+
+    // ---- Recurring payments -------------------------------------------------
     const recurringCategories = model.recurringDirection === "in" ? incomeCategories : expenseCategories
-    const recurringPanel = panel(
-      "Recurring payments",
-      "Rent, salary, subscriptions: recorded automatically on their day each month.",
-      true,
-      AsyncResult.match(h.queries.recurring, {
-        onInitial: loadingText,
-        onFailure: () => loadFailed("Recurring payments"),
-        onSuccess: ({ value }) =>
-          !namesLoaded
-            ? loadingText()
-            : value.length === 0
-            ? h.p.class(ui.empty).children("No recurring payments yet.")
-            : h.div.class("-mx-5 overflow-x-auto").children(
-              h.table.class(ui.table).children(
-                tableHead(
-                  { label: "Description" },
-                  { label: "Account" },
-                  { label: "Category" },
-                  { label: "Day" },
-                  { label: "Next" },
-                  { label: "Amount", numeric: true },
-                  { label: "" }
-                ),
-                h.tbody(value.map((r) =>
-                  h.tr.key(r.id).children(
-                    h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(r.description),
-                    h.td.class(ui.cell, "text-muted").children(accountById.get(r.accountId)?.name ?? "Unknown account"),
-                    h.td.class(ui.cell, "text-muted").children(categoryName.get(r.categoryId) ?? "Unknown category"),
-                    h.td.class(ui.cell, "text-muted tabular-nums").children(String(r.dayOfMonth)),
-                    h.td.class(ui.cell, "whitespace-nowrap text-muted").children(dayName(r.nextDate)),
-                    h.td.class(ui.numCell, isNegative(r.amount) ? "text-ink" : "text-gain").children(
-                      isNegative(r.amount) ? money(r.amount) : h.span.children("+", money(r.amount))
-                    ),
-                    h.td.class(ui.cell, "pr-5 text-right").children(
-                      removeButton("Stop", h.isRunning(DoStopRecurring), PlanningMessage.StoppedRecurring({ recurringId: r.id }))
+    const recurringTab = (): ReadonlyArray<Child> => [
+      section(
+        listPanel(
+          "Recurring payments",
+          "Rent, salary, subscriptions: recorded automatically on their day each month.",
+          Area.recurringList,
+          AsyncResult.match(h.queries.recurring, {
+            onInitial: kit.loading,
+            onFailure: () => kit.loadFailed("Recurring payments"),
+            onSuccess: ({ value }) =>
+              !namesLoaded
+                ? kit.loading()
+                : value.length === 0
+                ? kit.empty("No recurring payments yet.")
+                : kit.table(
+                  [
+                    { label: "Description" },
+                    { label: "Account" },
+                    { label: "Category" },
+                    { label: "Next" },
+                    { label: "Amount", numeric: true },
+                    { label: "" }
+                  ],
+                  value.map((r) =>
+                    h.tr.key(r.id).children(
+                      h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(r.description),
+                      h.td.class(ui.cell, "text-muted").children(accountById.get(r.accountId)?.name ?? "Unknown account"),
+                      h.td.class(ui.cell, "text-muted").children(categoryName.get(r.categoryId) ?? "Unknown category"),
+                      h.td.class(ui.cell, "whitespace-nowrap text-muted").attr("title", `Every month on day ${r.dayOfMonth}`).children(
+                        dayName(r.nextDate)
+                      ),
+                      h.td.class(ui.numCell, isNegative(r.amount) ? "text-ink" : "text-gain").children(
+                        isNegative(r.amount) ? kit.money(r.amount) : h.span.children("+", kit.money(r.amount))
+                      ),
+                      h.td.class(ui.cell, "pr-5 text-right").children(
+                        kit.linkButton("Stop", h.isRunning(DoStopRecurring), PlanningMessage.StoppedRecurring({ recurringId: r.id }))
+                      )
                     )
                   )
-                ))
-              )
+                )
+          })
+        ),
+        form(
+          "New recurring payment",
+          PlanningMessage.SubmittedRecurring(),
+          h.isRunning(DoAddRecurring),
+          "Add recurring payment",
+          Area.recurring,
+          kit.field("Description", kit.textInput(model.recurringDescription, edit("recurringDescription"), { placeholder: "Rent" })),
+          kit.field(
+            "Direction",
+            kit.select(model.recurringDirection, edit("recurringDirection"), [
+              { value: "out", label: "Money out (a bill)" },
+              { value: "in", label: "Money in (a salary)" }
+            ])
+          ),
+          h.div.class("grid grid-cols-2 gap-4").children(
+            kit.field(
+              "Amount (€)",
+              kit.textInput(model.recurringAmount, edit("recurringAmount"), { placeholder: "800", inputmode: "decimal" })
+            ),
+            kit.field(
+              "Day of the month",
+              kit.textInput(model.recurringDay, edit("recurringDay"), { placeholder: "5", inputmode: "numeric" })
             )
-      }),
-      formBlock(
-        "New recurring payment",
-        PlanningMessage.SubmittedRecurring(),
-        h.isRunning(DoAddRecurring),
-        "Add recurring payment",
-        field("Description", text("recurringDescription", model.recurringDescription, "Rent"), true),
-        field(
-          "Direction",
-          choice("recurringDirection", model.recurringDirection, undefined, [
-            { value: "out", label: "Money out (a bill)" },
-            { value: "in", label: "Money in (a salary)" }
-          ])
-        ),
-        field("Amount (€)", text("recurringAmount", model.recurringAmount, "800", { inputmode: "decimal" })),
-        field(
-          model.recurringDirection === "in" ? "Paid into" : "Paid from",
-          choice("recurringAccountId", model.recurringAccountId, "Choose an account", asOptions(moneyAccounts))
-        ),
-        field(
-          "Category",
-          choice("recurringCategoryId", model.recurringCategoryId, "Choose a category", asOptions(recurringCategories))
-        ),
-        field("Day of the month", text("recurringDay", model.recurringDay, "5", { inputmode: "numeric" }))
+          ),
+          kit.field(
+            model.recurringDirection === "in" ? "Paid into" : "Paid from",
+            kit.select(model.recurringAccountId, edit("recurringAccountId"), asChoices(moneyAccounts), "Choose an account")
+          ),
+          kit.field(
+            "Category",
+            kit.select(model.recurringCategoryId, edit("recurringCategoryId"), asChoices(recurringCategories), "Choose a category")
+          )
+        )
       )
-    )
+    ]
 
     // ---- Loans --------------------------------------------------------------
-    const loansPanel = panel(
-      "Loans",
-      "Repaid every month with constant payments; each payment splits into capital and interest.",
-      true,
-      AsyncResult.match(h.queries.loans, {
-        onInitial: loadingText,
-        onFailure: () => loadFailed("Loans"),
-        onSuccess: ({ value }) =>
-          value.length === 0
-            ? h.p.class(ui.empty).children("No loans yet.")
-            : h.div.class("-mx-5 overflow-x-auto").children(
-              h.table.class(ui.table).children(
-                tableHead(
-                  { label: "Name" },
-                  { label: "Borrowed", numeric: true },
-                  { label: "Rate", numeric: true },
-                  { label: "Payments", numeric: true },
-                  { label: "Monthly", numeric: true },
-                  { label: "Left to repay", numeric: true }
-                ),
-                h.tbody(value.map((loan) => {
-                  const view = loanView(loan)
-                  const monthly = loan.schedule[0]?.payment
-                  return h.tr.key(loan.id).children(
-                    h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(loan.name),
-                    h.td.class(ui.numCell).children(money(loan.principal)),
-                    h.td.class(ui.numCell).children(`${ratePercent(loan.annualRate)} %`),
-                    h.td.class(ui.numCell, "text-muted").children(`${view.paidMonths} of ${view.months}`),
-                    h.td.class(ui.numCell).children(monthly === undefined ? "" : money(monthly)),
-                    h.td.class(ui.numCell, "pr-5 font-medium").children(money(view.remaining))
-                  )
-                }))
-              )
-            )
-      }),
-      formBlock(
-        "New loan",
-        PlanningMessage.SubmittedLoan(),
-        h.isRunning(DoCreateLoan),
-        "Add loan",
-        field("Name", text("loanName", model.loanName, "Car")),
-        field("Paid into", choice("loanAccountId", model.loanAccountId, "Choose a bank account", asOptions(bankAccounts))),
-        field("Amount borrowed (€)", text("loanPrincipal", model.loanPrincipal, "15000", { inputmode: "decimal" })),
-        field("Yearly rate (%)", text("loanRate", model.loanRate, "3.875", { inputmode: "decimal" })),
-        field("Duration (months)", text("loanMonths", model.loanMonths, "48", { inputmode: "numeric" }))
+    const loansTab = (): ReadonlyArray<Child> => [
+      section(
+        listPanel(
+          "Loans",
+          "Repaid every month with constant payments; each payment splits into capital and interest.",
+          undefined,
+          AsyncResult.match(h.queries.loans, {
+            onInitial: kit.loading,
+            onFailure: () => kit.loadFailed("Loans"),
+            onSuccess: ({ value }) =>
+              value.length === 0
+                ? kit.empty("No loans yet.")
+                : kit.table(
+                  [
+                    { label: "Name" },
+                    { label: "Borrowed", numeric: true },
+                    { label: "Rate", numeric: true },
+                    { label: "Payments", numeric: true },
+                    { label: "Monthly", numeric: true },
+                    { label: "Left to repay", numeric: true }
+                  ],
+                  value.map((loan) => {
+                    const view = loanView(loan)
+                    const monthly = loan.schedule[0]?.payment
+                    return h.tr.key(loan.id).children(
+                      h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(loan.name),
+                      h.td.class(ui.numCell).children(kit.money(loan.principal)),
+                      h.td.class(ui.numCell).children(`${ratePercent(loan.annualRate)} %`),
+                      h.td.class(ui.numCell, "text-muted").children(`${view.paidMonths} of ${view.months}`),
+                      h.td.class(ui.numCell).children(monthly === undefined ? "" : kit.money(monthly)),
+                      h.td.class(ui.numCell, "pr-5 font-medium").children(kit.money(view.remaining))
+                    )
+                  })
+                )
+          })
+        ),
+        form(
+          "New loan",
+          PlanningMessage.SubmittedLoan(),
+          h.isRunning(DoCreateLoan),
+          "Add loan",
+          Area.loan,
+          kit.field("Name", kit.textInput(model.loanName, edit("loanName"), { placeholder: "Car" })),
+          kit.field(
+            "Paid into",
+            kit.select(model.loanAccountId, edit("loanAccountId"), asChoices(bankAccounts), "Choose a bank account")
+          ),
+          kit.field(
+            "Amount borrowed (€)",
+            kit.textInput(model.loanPrincipal, edit("loanPrincipal"), { placeholder: "15000", inputmode: "decimal" })
+          ),
+          h.div.class("grid grid-cols-2 gap-4").children(
+            kit.field("Yearly rate (%)", kit.textInput(model.loanRate, edit("loanRate"), { placeholder: "3.875", inputmode: "decimal" })),
+            kit.field("Months", kit.textInput(model.loanMonths, edit("loanMonths"), { placeholder: "48", inputmode: "numeric" }))
+          )
+        )
       )
-    )
+    ]
+
+    const content = tab === "budgets"
+      ? budgetsTab()
+      : tab === "recurring"
+      ? recurringTab()
+      : tab === "loans"
+      ? loansTab()
+      : categoriesTab()
 
     return h.div.class(ui.page).children(
-      h.header.class("flex flex-col gap-1").children(
-        h.h1.class(ui.pageTitle).children("Planning"),
-        h.p.class(ui.pageLead).children("Categories, rules, budgets and everything that comes back every month.")
+      kit.pageHeader("Planning", "Categories, rules, budgets and everything that comes back every month."),
+      h.nav.class("flex gap-1 overflow-x-auto border-b border-line").attr("aria-label", "Planning sections").children(
+        tabs.map((t) =>
+          h.a
+            .key(t.tab)
+            .class(
+              "shrink-0 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted hover:text-ink",
+              "aria-[current=page]:border-accent aria-[current=page]:text-accent"
+            )
+            .attr("href", t.href)
+            .attr("aria-current", t.tab === tab ? "page" : undefined)
+            .children(t.label)
+        )
       ),
-      model.notice !== null &&
-        h.p
-          .class(model.notice.startsWith("Error") ? ui.errorNotice : ui.notice)
-          .attr("role", "status")
-          .attr("aria-live", "polite")
-          .children(model.notice),
-      h.div.class("grid grid-cols-1 items-start gap-4 lg:grid-cols-2").children(
-        categoriesPanel,
-        budgetsPanel,
-        recurringPanel,
-        loansPanel,
-        rulesPanel
-      )
+      ...content
     )
   }
 })

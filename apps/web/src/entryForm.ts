@@ -1,4 +1,4 @@
-import { Amount, isPositive } from "@dupl3/ledger"
+import { type AccountType, Amount, type CategoryRule, isPositive, ruleMatcher } from "@dupl3/ledger"
 import { Schema } from "effect"
 
 export type EntryKind = "expense" | "income" | "transfer"
@@ -46,4 +46,27 @@ export const buildPostings = (form: EntryForm): BuiltPostings => {
       if (form.categoryAccountId === undefined) return invalid("Choose a category.")
       return { _tag: "Postings", postings: [{ accountId: form.categoryAccountId, amount }, { accountId: form.accountId, amount: negative }] }
   }
+}
+
+export interface Suggestion {
+  readonly categoryId: string
+  readonly kind: "expense" | "income"
+  // The pattern of the rule that matched, shown to the user.
+  readonly pattern: string
+}
+
+// The category a rule gives a description, and the kind its account implies.
+// Derived on every render rather than stored, so rules that load after the
+// first keystroke still apply.
+export const suggestCategory = (
+  description: string,
+  rules: ReadonlyArray<CategoryRule>,
+  categories: ReadonlyArray<{ readonly id: string; readonly accountId: string }>,
+  accounts: ReadonlyArray<{ readonly id: string; readonly type: AccountType }>
+): Suggestion | undefined => {
+  const rule = ruleMatcher(rules)(description)
+  const category = rule === undefined ? undefined : categories.find((c) => c.id === rule.categoryId)
+  if (rule === undefined || category === undefined) return undefined
+  const income = accounts.find((a) => a.id === category.accountId)?.type === "Income"
+  return { categoryId: category.id, kind: income ? "income" : "expense", pattern: rule.pattern }
 }

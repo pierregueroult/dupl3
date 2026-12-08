@@ -11,7 +11,6 @@ export const ui = {
   primaryButton: "inline-flex h-9 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-medium text-white hover:bg-accent-strong disabled:opacity-50",
   secondaryButton: "inline-flex h-9 items-center justify-center gap-2 rounded-md border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-sunken disabled:opacity-50",
   linkButton: "text-sm font-medium text-accent hover:text-accent-strong hover:underline",
-  notice: "rounded-md border border-line bg-sunken px-4 py-3 text-sm text-ink",
   errorNotice: "rounded-md border border-loss/30 bg-loss-soft px-4 py-3 text-sm text-loss",
   empty: "text-sm text-muted",
   table: "w-full border-collapse text-sm",

@@ -19,8 +19,9 @@ import {
 } from "../queries.ts"
 import { AppRoute } from "../routes.ts"
 import { ui } from "../ui.ts"
+import { viewKit } from "../view.ts"
 
-// Read-only: writes happen on the Accounts and Transactions pages.
+// Read-only: writes happen on the other pages.
 const DashboardMessage = UiSchema.TaggedEnum({})
 
 const DashboardModel = Schema.Struct({ refresh: Schema.Number })
@@ -64,32 +65,13 @@ const DashboardDef = Html.component({
   init: () => ({ refresh: 0 }),
   update: {},
   view: (h) => {
-    const money = (amount: Amount) =>
-      h.span.class("tabular-nums whitespace-nowrap").children(`${formatMoney(amount)} €`)
-
+    const kit = viewKit(h)
+    const money = kit.money
+    const failed = kit.loadFailed
+    const emptyState = kit.empty
     const loading = () => h.div.class("h-6 w-32 animate-pulse rounded bg-sunken").attr("aria-label", "Loading")
-    const failed = (what: string) =>
-      h.p.class(ui.errorNotice).attr("role", "alert").children(`${what} could not be loaded. Reload the page to try again.`)
-    const emptyState = (text: string, link?: { readonly href: string; readonly label: string }) =>
-      h.p.class(ui.empty).children(
-        text,
-        link !== undefined && " ",
-        link !== undefined && h.a.class(ui.linkButton).attr("href", link.href).children(link.label)
-      )
-
-    const panel = (
-      title: string,
-      note: string | undefined,
-      span: "one" | "two" | "three",
-      ...body: ReadonlyArray<View.Input<never, never>>
-    ) =>
-      h.section.class(ui.panel, span === "two" && "lg:col-span-2", span === "three" && "lg:col-span-3").children(
-        h.header.class("flex flex-col gap-0.5").children(
-          h.h2.class(ui.panelTitle).children(title),
-          note !== undefined && h.p.class(ui.panelNote).children(note)
-        ),
-        ...body
-      )
+    const panel = (title: string, note: string | undefined, span: "one" | "two" | "three", body: View.Input<never, never>) =>
+      kit.panel(title, note, span === "two" ? "lg:col-span-2" : span === "three" ? "lg:col-span-3" : false, body)
 
     // ---- Headline figures -----------------------------------------------
     const stat = (label: string, value: View.Input<never, never>, detail: string) =>
@@ -401,12 +383,7 @@ const DashboardDef = Html.component({
         const amount = (value: Amount) => (isZero(value) ? "" : money(value))
         return h.div.class("-mx-5 overflow-x-auto").children(
           h.table.class(ui.table).children(
-            h.thead(h.tr(
-              h.th.class(ui.headCell, "pl-5").attr("scope", "col").children("Account"),
-              h.th.class(ui.headCell).attr("scope", "col").children("Type"),
-              h.th.class(ui.headNum).attr("scope", "col").children("Debits"),
-              h.th.class(ui.headNum, "pr-5").attr("scope", "col").children("Credits")
-            )),
+            kit.tableHead({ label: "Account" }, { label: "Type" }, { label: "Debits", numeric: true }, { label: "Credits", numeric: true }),
             h.tbody(lines.map((l) =>
               h.tr.key(l.accountId).children(
                 h.th.class(ui.cell, "pl-5 text-left font-normal").attr("scope", "row").children(l.name),
@@ -427,16 +404,90 @@ const DashboardDef = Html.component({
 
     const today = new Date().toLocaleString("en", { weekday: "long", day: "numeric", month: "long" })
 
-    return h.div.class(ui.page).children(
-      h.header.class("flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between").children(
-        h.div.class("flex flex-col gap-1").children(
-          h.h1.class(ui.pageTitle).children("Overview"),
-          h.p.class(ui.pageLead).children(today)
-        ),
-        booksCheck
+    // ---- Getting started --------------------------------------------------
+    // Until there is a bank account with entries, the figures above would all
+    // read zero: the overview shows the way in instead.
+    const hasBank = AsyncResult.isSuccess(h.queries.overview) &&
+      h.queries.overview.value.accounts.some((a) => a.type === "Asset")
+    const hasEntries = AsyncResult.isSuccess(h.queries.trial) &&
+      h.queries.trial.value.lines.some((l) => !isZero(l.debits) || !isZero(l.credits))
+    const hasPlan = (AsyncResult.isSuccess(h.queries.budgets) && h.queries.budgets.value.length > 0) ||
+      (AsyncResult.isSuccess(h.queries.recurring) && h.queries.recurring.value.length > 0) ||
+      (AsyncResult.isSuccess(h.queries.loans) && h.queries.loans.value.length > 0)
+    const gettingStarted = AsyncResult.isSuccess(h.queries.overview) && AsyncResult.isSuccess(h.queries.trial) &&
+      (!hasBank || !hasEntries)
+
+    const steps = [
+      {
+        done: hasBank,
+        title: "Add your bank account",
+        text: "The current account your salary lands on is a good start. Add savings and credit cards whenever you like.",
+        href: AppRoute.Accounts.href(),
+        action: "Add an account"
+      },
+      {
+        done: hasEntries,
+        title: "Bring in your transactions",
+        text: "Import the CSV statement your bank lets you download, or record a few transactions by hand.",
+        href: AppRoute.Transactions.href(),
+        action: "Import or record"
+      },
+      {
+        done: hasPlan,
+        title: "Plan the month",
+        text: "Set budgets per category and add the rent, salary and subscriptions that come back every month.",
+        href: AppRoute.Planning.href(),
+        action: "Open planning"
+      }
+    ]
+    const next = steps.findIndex((step) => !step.done)
+
+    const onboarding = h.section.class(ui.panel, "gap-6 p-6 sm:p-8").children(
+      h.div.class("flex max-w-2xl flex-col gap-2").children(
+        h.h2.class("text-xl font-semibold tracking-tight text-ink").children("Welcome to dupl3"),
+        h.p.class("text-sm text-muted").children(
+          "Your money, kept in double-entry books: every euro that leaves one account lands in another, so the figures always add up. Three steps and the overview fills in."
+        )
       ),
-      h.div.class("grid grid-cols-1 gap-4 sm:grid-cols-3").children(netWorth, cashToday, spentThisMonth),
-      h.div.class("grid grid-cols-1 gap-4 lg:grid-cols-3").children(
+      h.ol.class("grid grid-cols-1 gap-4 md:grid-cols-3").children(
+        steps.map((step, i) =>
+          h.li
+            .key(step.title)
+            .class(
+              "flex flex-col gap-3 rounded-lg border p-5",
+              i === next ? "border-accent bg-accent-soft" : "border-line bg-surface"
+            )
+            .children(
+              h.div.class("flex items-center gap-3").children(
+                h.span
+                  .class(
+                    "flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold",
+                    step.done ? "bg-gain-soft text-gain" : i === next ? "bg-accent text-white" : "bg-sunken text-muted"
+                  )
+                  .attr("aria-hidden", "true")
+                  .children(step.done ? "✓" : String(i + 1)),
+                h.h3.class("text-sm font-semibold", step.done ? "text-muted" : "text-ink").children(
+                  step.title,
+                  step.done && h.span.class("sr-only").children(" (done)")
+                )
+              ),
+              h.p.class("flex-1 text-sm text-muted").children(step.text),
+              step.done
+                ? h.p.class("text-sm font-medium text-gain").children("Done")
+                : h.a
+                  .class(i === next ? ui.primaryButton : ui.secondaryButton, "self-start")
+                  .attr("href", step.href)
+                  .children(step.action)
+            )
+        )
+      )
+    )
+
+    return h.div.class(ui.page).children(
+      kit.pageHeader("Overview", today, !gettingStarted && booksCheck),
+      gettingStarted && onboarding,
+      !gettingStarted && h.div.class("grid grid-cols-1 gap-4 sm:grid-cols-3").children(netWorth, cashToday, spentThisMonth),
+      !gettingStarted && h.div.class("grid grid-cols-1 gap-4 lg:grid-cols-3").children(
         panel("Cash forecast", `Month-end cash on your bank accounts, next ${FORECAST_DAYS / 30} months`, "two", forecastPanel),
         panel("Accounts", undefined, "one", accountsPanel),
         panel("Spending this month", "By category, against your budgets", "two", spendingPanel),

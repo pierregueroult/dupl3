@@ -5,8 +5,8 @@ import { HtmlFiles } from "effect/ui/html"
 import { ApiFailure, makeApi } from "./api.ts"
 import { counted } from "./plural.ts"
 
-// Every write command of every page answers with one of these messages; each
-// page shows the notice and bumps its refresh nonce on success.
+// Every write command answers with one of these messages; the page routes it
+// next to the part that asked (see `answerIn`) and refetches on success.
 export const MutationMessage = UiSchema.TaggedEnum({
   SucceededAction: { notice: Schema.String },
   FailedAction: { reason: Schema.String }
@@ -44,13 +44,6 @@ export class DoCreateAccount extends Command.Service<DoCreateAccount>()("app/DoC
 
 const PostingInput = Schema.Struct({ accountId: Schema.String, amount: Schema.String })
 
-// Posting an entry answers its own message: only then is the entry form
-// cleared, not after any other action of the page.
-export const EntryMessage = UiSchema.TaggedEnum({
-  PostedEntry: { notice: Schema.String },
-  FailedAction: { reason: Schema.String }
-})
-
 export class DoPostEntry extends Command.Service<DoPostEntry>()("app/DoPostEntry", {
   args: {
     date: Schema.String,
@@ -59,7 +52,7 @@ export class DoPostEntry extends Command.Service<DoPostEntry>()("app/DoPostEntry
     postings: Schema.Array(PostingInput),
     idempotencyKey: Schema.String
   },
-  success: EntryMessage
+  success: MutationMessage
 }) {
   static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
     (args: {
@@ -69,10 +62,7 @@ export class DoPostEntry extends Command.Service<DoPostEntry>()("app/DoPostEntry
       postings: ReadonlyArray<{ accountId: string; amount: string }>
       idempotencyKey: string
     }) =>
-      Effect.match(api.post("/entries", JournalEntry, args), {
-        onSuccess: () => EntryMessage.PostedEntry({ notice: `Entry "${args.description}" recorded.` }),
-        onFailure: (error) => EntryMessage.FailedAction({ reason: reasonOf(error) })
-      })))
+      toMessage(api.post("/entries", JournalEntry, args), () => `Entry "${args.description}" recorded.`)))
 }
 
 // The statement import runs in steps: read the file, preview it (with the

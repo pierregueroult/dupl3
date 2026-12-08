@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { buildPostings, normalizeAmount } from "./entryForm.ts"
+import { buildPostings, normalizeAmount, suggestCategory } from "./entryForm.ts"
 
 test("normalizeAmount accepts a decimal comma and refuses signs, zero and over-precision", () => {
   expect(normalizeAmount(" 12,50 ")).toBe("12.50")
@@ -27,4 +27,20 @@ test("missing category, same-account transfer and bad amount are refused before 
   expect(buildPostings({ ...base, kind: "expense", categoryAccountId: undefined })._tag).toBe("Invalid")
   expect(buildPostings({ ...base, kind: "transfer", otherAccountId: "checking" })._tag).toBe("Invalid")
   expect(buildPostings({ ...base, kind: "expense", amount: "-5" })._tag).toBe("Invalid")
+})
+
+test("suggestCategory follows the most specific rule and the kind of its category", () => {
+  const categories = [{ id: "food", accountId: "food-acc" }, { id: "salary", accountId: "salary-acc" }]
+  const accounts = [{ id: "food-acc", type: "Expense" as const }, { id: "salary-acc", type: "Income" as const }]
+  const rules = [
+    { id: "r1", pattern: "Carrefour", categoryId: "food" },
+    { id: "r2", pattern: "Virement Vaulnaire", categoryId: "salary" },
+    { id: "r3", pattern: "Gone", categoryId: "deleted" }
+  ]
+  expect(suggestCategory("CB CARREFOUR MARNEGRISE", rules, categories, accounts))
+    .toEqual({ categoryId: "food", kind: "expense", pattern: "Carrefour" })
+  expect(suggestCategory("virement vaulnaire décembre", rules, categories, accounts))
+    .toEqual({ categoryId: "salary", kind: "income", pattern: "Virement Vaulnaire" })
+  expect(suggestCategory("Gone fishing", rules, categories, accounts)).toBeUndefined()
+  expect(suggestCategory("Boulangerie", rules, categories, accounts)).toBeUndefined()
 })
