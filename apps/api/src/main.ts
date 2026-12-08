@@ -10,7 +10,7 @@ import { AccountRoutes } from "./routes/accounts.ts"
 import { AuthRoutes } from "./routes/auth.ts"
 import { EntryRoutes } from "./routes/entries.ts"
 import { PlanningRoutes } from "./routes/planning.ts"
-import { StaticRoutes } from "./routes/static.ts"
+import { loadClientAssets, StaticRoutes } from "./routes/static.ts"
 import { ProcessDueOnStartup } from "./startup.ts"
 
 const port = Number(process.env.PORT ?? 3000)
@@ -45,7 +45,7 @@ const Main = HttpRouter.serve(
     EntryRoutes,
     PlanningRoutes,
     StaticRoutes,
-    pagesLayer(port)
+    Layer.unwrap(Effect.map(loadClientAssets, (assets) => pagesLayer(port, assets)))
   )
 ).pipe(
   Layer.provide(Layer.provideMerge(ProcessDueOnStartup, Persistence)),

@@ -18,7 +18,7 @@ import type {
 } from "@dupl3/ledger"
 import { Effect, type Schema } from "effect"
 import { absurd } from "effect/Function"
-import { HttpRouter, HttpServerResponse } from "effect/http"
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 
 // Every typed error a route may fail with.
 export type DomainError =
@@ -119,7 +119,22 @@ const handlers: {
   CobolError: toResponse
 }
 
+// Every answer, once its domain error (if any) has become a response: API
+// answers carry personal financial data and are never stored by the browser
+// or a proxy; pages are rendered again on each visit so they always link the
+// current bundle. A route that chose its own policy (hashed assets) keeps it.
+const withCachePolicy = (response: HttpServerResponse.HttpServerResponse, url: string) =>
+  response.headers["cache-control"] !== undefined
+    ? response
+    : HttpServerResponse.setHeader(response, "cache-control", url.startsWith("/api/") ? "no-store" : "no-cache")
+
 export const DomainErrors = HttpRouter.middleware<{ handles: DomainError | Schema.SchemaError }>()(
-  Effect.succeed((effect) => effect.pipe(Effect.catchTags({ ...handlers, SchemaError: invalidRequest }))),
+  Effect.succeed((effect) =>
+    Effect.gen(function*() {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const response = yield* effect.pipe(Effect.catchTags({ ...handlers, SchemaError: invalidRequest }))
+      return withCachePolicy(response, request.url)
+    })
+  ),
   { global: true }
 )
