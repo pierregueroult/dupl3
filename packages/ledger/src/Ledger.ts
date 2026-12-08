@@ -18,6 +18,7 @@ import {
   nextOccurrence,
   occurrenceKey
 } from "./Recurring.ts"
+import { CategoryRule, InvalidRule, MIN_PATTERN_LENGTH, NewCategoryRule, UnknownRule, matchKey, ruleMatcher } from "./Rule.ts"
 import {
   CsvImportError,
   type StatementFormat,
@@ -122,6 +123,10 @@ export class Ledger extends Context.Service<Ledger, {
   readonly setBudget: (input: NewBudget) => Effect.Effect<Budget, UnknownCategory | InvalidBudget>
   readonly listBudgets: Effect.Effect<ReadonlyArray<Budget>>
   readonly removeBudget: (budgetId: string) => Effect.Effect<void, UnknownBudget>
+  // Sets the category of a pattern; setting a pattern again replaces it.
+  readonly setRule: (input: NewCategoryRule) => Effect.Effect<CategoryRule, UnknownCategory | InvalidRule>
+  readonly listRules: Effect.Effect<ReadonlyArray<CategoryRule>>
+  readonly removeRule: (ruleId: string) => Effect.Effect<void, UnknownRule>
   readonly budgetStatus: (month: string) => Effect.Effect<ReadonlyArray<BudgetStatus>, CobolError>
   readonly spendingByCategory: (month: string) => Effect.Effect<ReadonlyArray<CategoryTotal>, CobolError>
   readonly balances: Effect.Effect<ReadonlyArray<AccountBalance>, CobolError>
@@ -294,12 +299,27 @@ export class Ledger extends Context.Service<Ledger, {
           rows.map((row, i) => ({ row, key: keys[i]!, alreadyImported: taken.has(keys[i]!) })))
       }
 
+      // The category name of each row: the statement's own category column
+      // first, then the rules on the description, else Uncategorized.
+      const categoryNamer = Effect.gen(function*() {
+        const rules = yield* repository.listRules
+        const categories = yield* repository.listCategories
+        const names = new Map(categories.map((c) => [c.id, c.name]))
+        const named = rules.flatMap((rule) => {
+          const name = names.get(rule.categoryId)
+          return name === undefined ? [] : [{ ...rule, name }]
+        })
+        const match = ruleMatcher(named)
+        return (row: StatementRow): string => row.category ?? match(row.description)?.name ?? UNCATEGORIZED
+      })
+
       const previewImport = (input: StatementInput) =>
         Effect.gen(function*() {
           const statement = statementOf(input)
           if (statement instanceof CsvImportError) return yield* statement
           yield* requireAccount(input.accountId)
           const sorted = yield* sortRows(input.accountId, statement.rows)
+          const categoryOf = yield* categoryNamer
           return {
             format: statement.format,
             columns: statement.columns,
@@ -308,7 +328,7 @@ export class Ledger extends Context.Service<Ledger, {
               date: row.date,
               description: row.description,
               amount: row.amount,
-              category: row.category ?? UNCATEGORIZED,
+              category: categoryOf(row),
               alreadyImported
             })),
             total: sorted.length,
@@ -330,6 +350,7 @@ export class Ledger extends Context.Service<Ledger, {
           const fresh = sorted.filter((s) => !s.alreadyImported)
           const skipped = sorted.length - fresh.length
           if (fresh.length === 0) return { count: 0, entries: [], skipped }
+          const categoryOf = yield* categoryNamer
           const accounts = yield* repository.listAccounts
           const categories = yield* repository.listCategories
           // Categories are matched by name, case-insensitively. Missing ones
@@ -349,7 +370,7 @@ export class Ledger extends Context.Service<Ledger, {
             return category
           }
           const entries = fresh.map(({ row, key }): JournalEntry => {
-            const category = categoryFor(row.category ?? UNCATEGORIZED, row.amount)
+            const category = categoryFor(categoryOf(row), row.amount)
             return {
               id: crypto.randomUUID(),
               date: row.date,
@@ -626,6 +647,15 @@ export class Ledger extends Context.Service<Ledger, {
           return yield* repository.upsertBudget({ id: crypto.randomUUID(), ...input })
         })
 
+      const setRule = (input: NewCategoryRule) =>
+        Effect.gen(function*() {
+          yield* requireCategory(input.categoryId)
+          if (matchKey(input.pattern).length < MIN_PATTERN_LENGTH) {
+            return yield* new InvalidRule({ reason: `a pattern needs at least ${MIN_PATTERN_LENGTH} characters` })
+          }
+          return yield* repository.upsertRule({ id: crypto.randomUUID(), ...input })
+        })
+
       // Per-account movements of one month (YYYY-MM), computed by COBOL.
       const monthlyMovements = (month: string) =>
         Effect.flatMap(repository.listPostings, (postings) =>
@@ -738,6 +768,11 @@ export class Ledger extends Context.Service<Ledger, {
         removeBudget: (budgetId: string) =>
           Effect.flatMap(repository.deleteBudget(budgetId), (deleted) =>
             deleted ? Effect.void : Effect.fail(new UnknownBudget({ budgetId }))),
+        setRule,
+        listRules: repository.listRules,
+        removeRule: (ruleId: string) =>
+          Effect.flatMap(repository.deleteRule(ruleId), (deleted) =>
+            deleted ? Effect.void : Effect.fail(new UnknownRule({ ruleId }))),
         budgetStatus,
         spendingByCategory,
         balances,

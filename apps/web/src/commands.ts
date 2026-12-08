@@ -206,6 +206,24 @@ export class DoRemoveBudget extends Command.Service<DoRemoveBudget>()("app/DoRem
       toMessage(api.delete(`/budgets/${encodeURIComponent(budgetId)}`), () => "Budget removed.")))
 }
 
+export class DoSetRule extends Command.Service<DoSetRule>()("app/DoSetRule", {
+  args: { pattern: Schema.String, categoryId: Schema.String },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    (args: { pattern: string; categoryId: string }) =>
+      toMessage(api.post("/rules", Schema.Unknown, args), () => "Rule saved.")))
+}
+
+export class DoRemoveRule extends Command.Service<DoRemoveRule>()("app/DoRemoveRule", {
+  args: { ruleId: Schema.String },
+  success: MutationMessage
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) =>
+    ({ ruleId }: { ruleId: string }) =>
+      toMessage(api.delete(`/rules/${encodeURIComponent(ruleId)}`), () => "Rule removed.")))
+}
+
 export class DoAddRecurring extends Command.Service<DoAddRecurring>()("app/DoAddRecurring", {
   args: {
     description: Schema.String,

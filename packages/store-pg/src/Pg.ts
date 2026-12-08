@@ -68,6 +68,15 @@ const statements = [
     amount numeric not null,
     unique (user_id, category_id)
   )`,
+  // One rule per pattern, compared by its match key (no case, no accents).
+  `create table if not exists category_rules (
+    id text primary key,
+    user_id text not null,
+    pattern text not null,
+    match_key text not null,
+    category_id text not null,
+    unique (user_id, match_key)
+  )`,
   `create table if not exists recurring_payments (
     id text primary key,
     user_id text not null,
@@ -153,6 +162,11 @@ const statements = [
         raise exception 'budget references a category of another workspace';
       end if;
     end if;
+    if tg_table_name = 'category_rules' then
+      if not exists (select 1 from categories c where c.id = new.category_id and c.user_id = new.user_id) then
+        raise exception 'rule references a category of another workspace';
+      end if;
+    end if;
     if tg_table_name = 'recurring_payments' then
       if not exists (select 1 from accounts a where a.id = new.account_id and a.user_id = new.user_id) or not exists (select 1 from categories c where c.id = new.category_id and c.user_id = new.user_id) then
         raise exception 'recurring payment references another workspace';
@@ -171,6 +185,8 @@ const statements = [
   `create trigger workspace_refs before insert on entries for each row execute function dupl3_workspace_refs()`,
   `drop trigger if exists workspace_refs on budgets`,
   `create trigger workspace_refs before insert on budgets for each row execute function dupl3_workspace_refs()`,
+  `drop trigger if exists workspace_refs on category_rules`,
+  `create trigger workspace_refs before insert or update on category_rules for each row execute function dupl3_workspace_refs()`,
   `drop trigger if exists workspace_refs on recurring_payments`,
   `create trigger workspace_refs before insert on recurring_payments for each row execute function dupl3_workspace_refs()`,
   `drop trigger if exists workspace_refs on loans`,

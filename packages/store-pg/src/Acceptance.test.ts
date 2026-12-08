@@ -261,3 +261,29 @@ test("PG: re-importing an overlapping statement, even concurrently, posts each r
     expect((yield* ledger.listEntries).length).toBe(4)
   }))
 })
+
+test("PG: category rules stay in their own workspace, one per pattern", async () => {
+  await withPg(Effect.gen(function*() {
+    const ledgerA = yield* makeLedger(userA)
+    const ledgerB = yield* makeLedger(userB)
+    const groceriesA = yield* ledgerA.createCategory({ name: "Courses", accountType: "Expense", currency: "EUR" })
+    const diningA = yield* ledgerA.createCategory({ name: "Restaurants", accountType: "Expense", currency: "EUR" })
+    const groceriesB = yield* ledgerB.createCategory({ name: "Courses", accountType: "Expense", currency: "EUR" })
+    const ruleA = yield* ledgerA.setRule({ pattern: "Café du port", categoryId: groceriesA.id })
+    const replaced = yield* ledgerA.setRule({ pattern: "CAFE DU PORT", categoryId: diningA.id })
+    expect(replaced).toEqual({ id: ruleA.id, pattern: "CAFE DU PORT", categoryId: diningA.id })
+    yield* ledgerB.setRule({ pattern: "cafe du port", categoryId: groceriesB.id })
+    expect((yield* ledgerA.listRules).map((r) => r.categoryId)).toEqual([diningA.id])
+    expect((yield* Effect.flip(ledgerB.setRule({ pattern: "marche", categoryId: groceriesA.id })))._tag).toBe("UnknownCategory")
+    expect((yield* Effect.flip(ledgerB.removeRule(ruleA.id)))._tag).toBe("UnknownRule")
+    // DB level: a rule pointing at another workspace's category is refused.
+    const sql = yield* SqlClient.SqlClient
+    const triggerErr = yield* Effect.flip(
+      sql`insert into category_rules ${sql.insert({ id: "rule-cross", user_id: userB, pattern: "x", match_key: "x", category_id: groceriesA.id })}`
+    )
+    expect(errText(triggerErr)).toMatch(/P0001.*dupl3_workspace_refs/s)
+    yield* ledgerA.removeRule(ruleA.id)
+    expect(yield* ledgerA.listRules).toEqual([])
+    expect((yield* ledgerB.listRules).length).toBe(1)
+  }))
+})

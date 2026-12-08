@@ -1,6 +1,7 @@
 import { Effect, Ref } from "effect"
 import type { Account } from "./Account.ts"
 import type { Budget } from "./Budget.ts"
+import { type CategoryRule, matchKey } from "./Rule.ts"
 import type { Category } from "./Category.ts"
 import type { JournalEntry } from "./Entry.ts"
 import type { LedgerRepository } from "./LedgerRepository.ts"
@@ -14,6 +15,7 @@ interface State {
   readonly entries: ReadonlyArray<JournalEntry>
   readonly reconciled: ReadonlySet<string>
   readonly budgets: ReadonlyArray<Budget>
+  readonly rules: ReadonlyArray<CategoryRule>
   readonly recurring: ReadonlyArray<RecurringPayment>
   readonly loans: ReadonlyArray<Loan>
 }
@@ -24,6 +26,7 @@ const emptyState: State = {
   entries: [],
   reconciled: new Set(),
   budgets: [],
+  rules: [],
   recurring: [],
   loans: []
 }
@@ -118,6 +121,19 @@ export const makeMemoryRepository = (workspace: Workspace): Effect.Effect<Ledger
           return [updated, { ...s, budgets: s.budgets.map((b) => (b.id === existing.id ? updated : b)) }]
         }),
 
+      listRules: read((s) => [...s.rules].sort((a, b) => (matchKey(a.pattern) < matchKey(b.pattern) ? -1 : 1))),
+      upsertRule: (rule) =>
+        Ref.modify(state, (s): readonly [CategoryRule, State] => {
+          const existing = s.rules.find((r) => matchKey(r.pattern) === matchKey(rule.pattern))
+          if (existing === undefined) return [rule, { ...s, rules: [...s.rules, rule] }]
+          const updated: CategoryRule = { ...rule, id: existing.id }
+          return [updated, { ...s, rules: s.rules.map((r) => (r.id === existing.id ? updated : r)) }]
+        }),
+      deleteRule: (ruleId) =>
+        Ref.modify(state, (s) => [
+          s.rules.some((r) => r.id === ruleId),
+          { ...s, rules: s.rules.filter((r) => r.id !== ruleId) }
+        ]),
       deleteBudget: (budgetId) =>
         Ref.modify(state, (s) => [
           s.budgets.some((b) => b.id === budgetId),

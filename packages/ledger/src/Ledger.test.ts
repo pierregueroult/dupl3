@@ -811,3 +811,54 @@ test("import: an explicit format overrides the detected one", async () => {
     expect(unreadable._tag).toBe("CsvImportError")
   }))
 })
+
+test("rules: imported rows without a category take the most specific matching rule", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger, checking } = yield* setup
+    const groceries = yield* ledger.createCategory({ name: "Courses", accountType: "Expense", currency: "EUR" })
+    const dining = yield* ledger.createCategory({ name: "Restaurants", accountType: "Expense", currency: "EUR" })
+    yield* ledger.setRule({ pattern: "carrefour", categoryId: groceries.id })
+    yield* ledger.setRule({ pattern: "Carrefour Café", categoryId: dining.id })
+    const csv = "Date;Libellé;Montant;Catégorie\n" + [
+      "03/11/2026;CB CARREFOUR MARNEGRISE;-42,10;",
+      "04/11/2026;CB CARREFOUR CAFE;-3,80;",
+      "05/11/2026;CB LIBRAIRIE;-18,90;",
+      "06/11/2026;CB CARREFOUR;-9,99;Loisirs"
+    ].join("\n")
+    const preview = yield* ledger.previewImport({ accountId: checking.id, csv })
+    expect(preview.rows.map((r) => r.category)).toEqual(["Courses", "Restaurants", "Uncategorized", "Loisirs"])
+    const result = yield* ledger.importCsv({ accountId: checking.id, csv })
+    expect(result.entries.map((e) => e.categoryId)).toEqual([
+      groceries.id,
+      dining.id,
+      expect.any(String),
+      expect.any(String)
+    ])
+    const spent = (yield* ledger.balances).find((b) => b.accountId === groceries.accountId)!
+    expect(Amount.format(spent.balance)).toBe("42.1")
+  }))
+})
+
+test("rules: one rule per pattern, whatever its case or accents", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger } = yield* setup
+    const groceries = yield* ledger.createCategory({ name: "Courses", accountType: "Expense", currency: "EUR" })
+    const dining = yield* ledger.createCategory({ name: "Restaurants", accountType: "Expense", currency: "EUR" })
+    const first = yield* ledger.setRule({ pattern: "Café du port", categoryId: groceries.id })
+    const again = yield* ledger.setRule({ pattern: "CAFE  DU PORT", categoryId: dining.id })
+    expect(again.id).toBe(first.id)
+    expect(yield* ledger.listRules).toEqual([{ id: first.id, pattern: "CAFE  DU PORT", categoryId: dining.id }])
+    yield* ledger.removeRule(first.id)
+    expect(yield* ledger.listRules).toEqual([])
+  }))
+})
+
+test("rules: refused for an unknown category, a too short pattern or an unknown rule", async () => {
+  await withLedger(Effect.gen(function*() {
+    const { ledger } = yield* setup
+    const groceries = yield* ledger.createCategory({ name: "Courses", accountType: "Expense", currency: "EUR" })
+    expect((yield* Effect.flip(ledger.setRule({ pattern: "carrefour", categoryId: "nope" })))._tag).toBe("UnknownCategory")
+    expect((yield* Effect.flip(ledger.setRule({ pattern: "é ", categoryId: groceries.id })))._tag).toBe("InvalidRule")
+    expect((yield* Effect.flip(ledger.removeRule("nope")))._tag).toBe("UnknownRule")
+  }))
+})

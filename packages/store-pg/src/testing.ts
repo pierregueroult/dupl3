@@ -23,7 +23,7 @@ const resetDatabase = Effect.gen(function*() {
   yield* migrations
   // TRUNCATE fires no row trigger: the immutability triggers stay enabled.
   yield* sql.unsafe(
-    "truncate users, workspaces, auth_sessions, accounts, categories, entries, postings, reconciled_entries, budgets, recurring_payments, loans, loan_schedule cascade"
+    "truncate users, workspaces, auth_sessions, accounts, categories, entries, postings, reconciled_entries, budgets, category_rules, recurring_payments, loans, loan_schedule cascade"
   )
 })
 

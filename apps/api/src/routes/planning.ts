@@ -2,11 +2,13 @@ import {
   AccountForecast,
   Budget,
   BudgetStatus,
+  CategoryRule,
   IsoDay,
   CategoryTotal,
   LedgerSummary,
   Loan,
   NewBudget,
+  NewCategoryRule,
   NewLoan,
   NewRecurringPayment,
   PostedEntries,
@@ -61,6 +63,19 @@ export const PlanningRoutes = HttpRouter.addAll([
   HttpRouter.route("DELETE", "/api/budgets/:id", Effect.gen(function*() {
     const ledger = yield* currentLedger
     yield* ledger.removeBudget((yield* idParam).id)
+    return HttpServerResponse.empty({ status: 204 })
+  })),
+  HttpRouter.route("GET", "/api/rules", Effect.gen(function*() {
+    return yield* HttpServerResponse.schemaJson(Schema.Array(CategoryRule))(yield* (yield* currentLedger).listRules)
+  })),
+  HttpRouter.route("POST", "/api/rules", Effect.gen(function*() {
+    const ledger = yield* currentLedger
+    const input = yield* HttpServerRequest.schemaBodyJson(NewCategoryRule)
+    return yield* HttpServerResponse.schemaJson(CategoryRule)(yield* ledger.setRule(input))
+  })),
+  HttpRouter.route("DELETE", "/api/rules/:id", Effect.gen(function*() {
+    const ledger = yield* currentLedger
+    yield* ledger.removeRule((yield* idParam).id)
     return HttpServerResponse.empty({ status: 204 })
   })),
   HttpRouter.route("GET", "/api/budgets/status", Effect.gen(function*() {

@@ -37,6 +37,12 @@ interface BudgetRow {
   readonly category_id: string
   readonly amount: unknown
 }
+interface RuleRow {
+  readonly id: string
+  readonly pattern: string
+  readonly category_id: string
+}
+
 interface RecurringRow {
   readonly id: string
   readonly description: string
@@ -79,6 +85,7 @@ const toAccount = (r: AccountRow): L.Account =>
 const toCategory = (r: CategoryRow): L.Category => ({ id: r.id, name: r.name, accountId: r.account_id })
 const toBudget = (r: BudgetRow): L.Budget =>
   Schema.decodeUnknownSync(L.Budget)({ id: r.id, categoryId: r.category_id, amount: amountText(r.amount) })
+const toRule = (r: RuleRow): L.CategoryRule => ({ id: r.id, pattern: r.pattern, categoryId: r.category_id })
 const toRecurring = (r: RecurringRow): L.RecurringPayment =>
   Schema.decodeUnknownSync(L.RecurringPayment)({
     id: r.id,
@@ -288,6 +295,23 @@ export const makePgLedgerRepository = (
           sql<IdRow>`insert into budgets ${sql.insert({ id: budget.id, user_id: userId, category_id: budget.categoryId, amount: L.format(budget.amount) })}
             on conflict (user_id, category_id) do update set amount = excluded.amount returning id`,
           (rows) => ({ ...budget, id: rows[0]?.id ?? budget.id })
+        )),
+
+      listRules: orDefect(Effect.map(
+        sql<RuleRow>`select id, pattern, category_id from category_rules where user_id = ${userId} order by match_key`,
+        (rows) => rows.map(toRule)
+      )),
+      upsertRule: (rule) =>
+        orDefect(Effect.map(
+          sql<RuleRow>`insert into category_rules ${sql.insert({ id: rule.id, user_id: userId, pattern: rule.pattern, match_key: L.matchKey(rule.pattern), category_id: rule.categoryId })}
+            on conflict (user_id, match_key) do update set pattern = excluded.pattern, category_id = excluded.category_id
+            returning id, pattern, category_id`,
+          (rows) => (rows[0] === undefined ? rule : toRule(rows[0]))
+        )),
+      deleteRule: (ruleId) =>
+        orDefect(Effect.map(
+          sql<IdRow>`delete from category_rules where id = ${ruleId} and user_id = ${userId} returning id`,
+          (rows) => rows.length > 0
         )),
 
       deleteBudget: (budgetId) =>

@@ -1,4 +1,4 @@
-import { type Amount, ImportPreview, type StatementFormat as Format, StatementFormat, isNegative, isPositive } from "@dupl3/ledger"
+import { type Amount, ImportPreview, type StatementFormat as Format, StatementFormat, isNegative, isPositive, ruleMatcher } from "@dupl3/ledger"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema, type View } from "effect/ui"
@@ -16,7 +16,7 @@ import {
 import { buildPostings } from "../entryForm.ts"
 import { formatMoney, total } from "../money.ts"
 import { counted } from "../plural.ts"
-import { LoadCategories, LoadEntries, LoadOverview } from "../queries.ts"
+import { LoadCategories, LoadEntries, LoadOverview, LoadRules } from "../queries.ts"
 import { ui } from "../ui.ts"
 
 const TransactionsMessage = UiSchema.TaggedEnum({
@@ -64,6 +64,10 @@ const TransactionsModel = Schema.Struct({
   entryAccountId: Schema.String,
   entryOtherAccountId: Schema.String,
   entryCategoryId: Schema.String,
+  // Picked by hand: rules no longer change it. Otherwise `entryRule` is the
+  // pattern of the rule that chose the category, if any.
+  entryCategoryChosen: Schema.Boolean,
+  entryRule: Schema.NullOr(Schema.String),
   // One key per filled-in form: submitting it twice posts one entry.
   entryKey: Schema.String,
   importAccountId: Schema.String,
@@ -98,6 +102,10 @@ const TransactionsDef = Html.component({
     categories: {
       query: LoadCategories,
       args: ({ model }) => ({ refresh: model.refresh })
+    },
+    rules: {
+      query: LoadRules,
+      args: ({ model }) => ({ refresh: model.refresh })
     }
   }
 }).make({
@@ -111,6 +119,8 @@ const TransactionsDef = Html.component({
     entryAccountId: "",
     entryOtherAccountId: "",
     entryCategoryId: "",
+    entryCategoryChosen: false,
+    entryRule: null,
     entryKey: crypto.randomUUID(),
     importAccountId: "",
     importFileName: "",
@@ -122,12 +132,27 @@ const TransactionsDef = Html.component({
   }),
   update: {
     UpdatedEntryDate: ($, { value }) => $.evolve({ entryDate: value }),
-    UpdatedEntryDescription: ($, { value }) => $.evolve({ entryDescription: value }),
+    UpdatedEntryDescription: ($, { value }) => {
+      const next = $.evolve({ entryDescription: value })
+      if ($.model.entryCategoryChosen || $.model.entryKind === "transfer") return next
+      const rules = AsyncResult.isSuccess($.queries.rules) ? $.queries.rules.value : []
+      const categories = AsyncResult.isSuccess($.queries.categories) ? $.queries.categories.value : []
+      const accounts = AsyncResult.isSuccess($.queries.overview) ? $.queries.overview.value.accounts : []
+      const rule = ruleMatcher(rules)(value)
+      const category = rule === undefined ? undefined : categories.find((c) => c.id === rule.categoryId)
+      if (rule === undefined || category === undefined) {
+        // A category a rule chose goes when the description stops matching.
+        return $.model.entryRule === null ? next : next.evolve({ entryCategoryId: "", entryRule: null })
+      }
+      const income = accounts.find((a) => a.id === category.accountId)?.type === "Income"
+      return next.evolve({ entryCategoryId: category.id, entryKind: income ? "income" : "expense", entryRule: rule.pattern })
+    },
     UpdatedEntryAmount: ($, { value }) => $.evolve({ entryAmount: value }),
     UpdatedEntryKind: ($, { value }) => $.evolve({ entryKind: value }),
     UpdatedEntryAccount: ($, { value }) => $.evolve({ entryAccountId: value }),
     UpdatedEntryOtherAccount: ($, { value }) => $.evolve({ entryOtherAccountId: value }),
-    UpdatedEntryCategory: ($, { value }) => $.evolve({ entryCategoryId: value }),
+    UpdatedEntryCategory: ($, { value }) =>
+      $.evolve({ entryCategoryId: value, entryCategoryChosen: true, entryRule: null }),
     SubmittedEntry: ($) => {
       const m = $.model
       const categories = AsyncResult.isSuccess($.queries.categories) ? $.queries.categories.value : []
@@ -194,6 +219,8 @@ const TransactionsDef = Html.component({
         refresh: $.model.refresh + 1,
         entryDescription: "",
         entryAmount: "",
+        entryCategoryChosen: false,
+        entryRule: null,
         entryKey: crypto.randomUUID()
       }),
     // An import that succeeded is done: its preview goes away.
@@ -214,8 +241,8 @@ const TransactionsDef = Html.component({
         postings.filter((p) => keep(p.amount)).map((p) => accountNames.get(p.accountId) ?? "Unknown account").join(", ")
       return `${names(isNegative)} → ${names(isPositive)}`
     }
-    const field = (label: string, control: View.Input<typeof TransactionsMessage.Type, never>) =>
-      h.label.class(ui.label).children(label, control)
+    const field = (label: string, ...controls: ReadonlyArray<View.Input<typeof TransactionsMessage.Type, never>>) =>
+      h.label.class(ui.label).children(label, ...controls)
     const accountOptions = (selected: string, onChange: (value: string) => typeof TransactionsMessage.Type) =>
       h.select
         .class(ui.field)
@@ -415,7 +442,9 @@ const TransactionsDef = Html.component({
                   .children(
                     h.option.attr("value", "").attr("disabled", "true").children("Choose a category"),
                     ...categories.map((c) => h.option.attr("value", c.id).children(c.name))
-                  )
+                  ),
+                model.entryRule !== null &&
+                  h.span.class("text-xs font-normal text-subtle").children(`Chosen by the rule "${model.entryRule}"`)
               ),
             h.div.class("flex items-end sm:col-span-2").children(
               h.button.class(ui.primaryButton).disabled(h.isRunning(DoPostEntry)).children("Record transaction")
@@ -541,6 +570,7 @@ export const TransactionsPage = Component.provide(TransactionsDef, [
   LoadEntries.layer,
   LoadOverview.layer,
   LoadCategories.layer,
+  LoadRules.layer,
   DoPostEntry.layer,
   DoReverse.layer,
   DoSetReconciled.layer,

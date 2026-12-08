@@ -7,9 +7,11 @@ import type {
   InvalidEntry,
   InvalidLoan,
   InvalidRecurring,
+  InvalidRule,
   UnbalancedEntry,
   UnknownBudget,
   UnknownRecurring,
+  UnknownRule,
   UnknownAccount,
   UnknownCategory,
   UnknownEntry
@@ -29,11 +31,13 @@ export type DomainError =
   | UnknownEntry
   | UnknownBudget
   | UnknownRecurring
+  | UnknownRule
   | DuplicateCategory
   | UnbalancedEntry
   | InvalidEntry
   | InvalidBudget
   | InvalidRecurring
+  | InvalidRule
   | InvalidLoan
   | CsvImportError
   | CobolError
@@ -62,6 +66,8 @@ export const toResponse = (error: DomainError): Effect.Effect<HttpServerResponse
       return Effect.succeed(text(`unknown budget: ${error.budgetId}`, 404))
     case "UnknownRecurring":
       return Effect.succeed(text(`unknown recurring payment: ${error.recurringId}`, 404))
+    case "UnknownRule":
+      return Effect.succeed(text(`unknown rule: ${error.ruleId}`, 404))
     case "UnbalancedEntry":
       return Effect.succeed(text(`unbalanced entry, difference: ${error.difference}`, 422))
     case "CsvImportError":
@@ -70,6 +76,7 @@ export const toResponse = (error: DomainError): Effect.Effect<HttpServerResponse
     case "InvalidEntry":
     case "InvalidBudget":
     case "InvalidRecurring":
+    case "InvalidRule":
     case "InvalidLoan":
       return Effect.succeed(text(error.reason, 422))
     case "CobolError":
@@ -100,11 +107,13 @@ const handlers: {
   UnknownEntry: toResponse,
   UnknownBudget: toResponse,
   UnknownRecurring: toResponse,
+  UnknownRule: toResponse,
   DuplicateCategory: toResponse,
   UnbalancedEntry: toResponse,
   InvalidEntry: toResponse,
   InvalidBudget: toResponse,
   InvalidRecurring: toResponse,
+  InvalidRule: toResponse,
   InvalidLoan: toResponse,
   CsvImportError: toResponse,
   CobolError: toResponse

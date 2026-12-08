@@ -8,14 +8,16 @@ import {
   DoCreateCategory,
   DoCreateLoan,
   DoRemoveBudget,
+  DoRemoveRule,
   DoSetBudget,
+  DoSetRule,
   DoStopRecurring
 } from "../commands.ts"
 import { loanView } from "../dashboardData.ts"
 import { normalizeAmount } from "../entryForm.ts"
 import { formatMoney } from "../money.ts"
 import { parseDayOfMonth, parseLoanMonths, percentToRate, ratePercent } from "../planningForm.ts"
-import { LoadBudgets, LoadCategories, LoadLoans, LoadOverview, LoadRecurring, currentMonth } from "../queries.ts"
+import { LoadBudgets, LoadCategories, LoadLoans, LoadOverview, LoadRecurring, LoadRules, currentMonth } from "../queries.ts"
 import { ui } from "../ui.ts"
 
 const Field = Schema.Literals([
@@ -23,6 +25,8 @@ const Field = Schema.Literals([
   "categoryKind",
   "budgetCategoryId",
   "budgetAmount",
+  "rulePattern",
+  "ruleCategoryId",
   "recurringDescription",
   "recurringDirection",
   "recurringAmount",
@@ -42,6 +46,8 @@ const PlanningMessage = UiSchema.TaggedEnum({
   SubmittedCategory: {},
   SubmittedBudget: {},
   RemovedBudget: { budgetId: Schema.String },
+  SubmittedRule: {},
+  RemovedRule: { ruleId: Schema.String },
   SubmittedRecurring: {},
   StoppedRecurring: { recurringId: Schema.String },
   SubmittedLoan: {},
@@ -57,6 +63,8 @@ const PlanningModel = Schema.Struct({
   categoryKind: Schema.String,
   budgetCategoryId: Schema.String,
   budgetAmount: Schema.String,
+  rulePattern: Schema.String,
+  ruleCategoryId: Schema.String,
   recurringDescription: Schema.String,
   recurringDirection: Schema.String,
   recurringAmount: Schema.String,
@@ -82,7 +90,8 @@ const PlanningDef = Html.component({
     categories: { query: LoadCategories, args: ({ model }) => ({ refresh: model.refresh }) },
     budgets: { query: LoadBudgets, args: ({ model }) => ({ month: currentMonth(), refresh: model.refresh }) },
     recurring: { query: LoadRecurring, args: ({ model }) => ({ refresh: model.refresh }) },
-    loans: { query: LoadLoans, args: ({ model }) => ({ refresh: model.refresh }) }
+    loans: { query: LoadLoans, args: ({ model }) => ({ refresh: model.refresh }) },
+    rules: { query: LoadRules, args: ({ model }) => ({ refresh: model.refresh }) }
   }
 }).make({
   init: () => ({
@@ -92,6 +101,8 @@ const PlanningDef = Html.component({
     categoryKind: "Expense",
     budgetCategoryId: "",
     budgetAmount: "",
+    rulePattern: "",
+    ruleCategoryId: "",
     recurringDescription: "",
     recurringDirection: "out",
     recurringAmount: "",
@@ -117,6 +128,8 @@ const PlanningDef = Html.component({
       return $.run(DoSetBudget.make({ categoryId: $.model.budgetCategoryId, amount }))
     },
     RemovedBudget: ($, { budgetId }) => $.run(DoRemoveBudget.make({ budgetId })),
+    SubmittedRule: ($) => $.run(DoSetRule.make({ pattern: $.model.rulePattern.trim(), categoryId: $.model.ruleCategoryId })),
+    RemovedRule: ($, { ruleId }) => $.run(DoRemoveRule.make({ ruleId })),
     SubmittedRecurring: ($) => {
       const m = $.model
       const amount = normalizeAmount(m.recurringAmount)
@@ -150,6 +163,7 @@ const PlanningDef = Html.component({
         refresh: $.model.refresh + 1,
         categoryName: "",
         budgetAmount: "",
+        rulePattern: "",
         recurringDescription: "",
         recurringAmount: "",
         recurringDay: "",
@@ -315,6 +329,49 @@ const PlanningDef = Html.component({
       )
     )
 
+    // ---- Categorization rules ---------------------------------------------
+    const rulesPanel = panel(
+      "Categorization rules",
+      "Imported transactions whose description contains the text go to the category, and the transaction form suggests it. Case and accents do not matter; the longest matching text wins.",
+      true,
+      AsyncResult.match(h.queries.rules, {
+        onInitial: loadingText,
+        onFailure: () => loadFailed("Rules"),
+        onSuccess: ({ value }) =>
+          !namesLoaded ? loadingText() : value.length === 0
+            ? h.p.class(ui.empty).children("No rules yet. Add one below, for instance \"carrefour\" for Groceries.")
+            : h.div.class("-mx-5 overflow-x-auto").children(
+              h.table.class(ui.table).children(
+                tableHead({ label: "Description contains" }, { label: "Category" }, { label: "" }),
+                h.tbody(value.map((r) =>
+                  h.tr.key(r.id).children(
+                    h.th.class(ui.cell, "pl-5 text-left font-medium").attr("scope", "row").children(r.pattern),
+                    h.td.class(ui.cell, "text-muted").children(categoryName.get(r.categoryId) ?? "Unknown category"),
+                    h.td.class(ui.cell, "pr-5 text-right").children(
+                      removeButton("Remove", h.isRunning(DoRemoveRule), PlanningMessage.RemovedRule({ ruleId: r.id }))
+                    )
+                  )
+                ))
+              )
+            )
+      }),
+      formBlock(
+        "Add a rule",
+        PlanningMessage.SubmittedRule(),
+        h.isRunning(DoSetRule),
+        "Save rule",
+        field("Description contains", text("rulePattern", model.rulePattern, "carrefour")),
+        field(
+          "Category",
+          h.select.class(ui.field).attr("required", "true").value(model.ruleCategoryId).on("change", edit("ruleCategoryId")).children(
+            h.option.attr("value", "").attr("disabled", "true").children("Choose a category"),
+            h.optgroup.attr("label", "Spending").children(...expenseCategories.map((c) => h.option.attr("value", c.id).children(c.name))),
+            h.optgroup.attr("label", "Income").children(...incomeCategories.map((c) => h.option.attr("value", c.id).children(c.name)))
+          )
+        )
+      )
+    )
+
     // ---- Recurring payments -----------------------------------------------
     const recurringCategories = model.recurringDirection === "in" ? incomeCategories : expenseCategories
     const recurringPanel = panel(
@@ -436,7 +493,7 @@ const PlanningDef = Html.component({
     return h.div.class(ui.page).children(
       h.header.class("flex flex-col gap-1").children(
         h.h1.class(ui.pageTitle).children("Planning"),
-        h.p.class(ui.pageLead).children("Categories, budgets and everything that comes back every month.")
+        h.p.class(ui.pageLead).children("Categories, rules, budgets and everything that comes back every month.")
       ),
       model.notice !== null &&
         h.p
@@ -448,7 +505,8 @@ const PlanningDef = Html.component({
         categoriesPanel,
         budgetsPanel,
         recurringPanel,
-        loansPanel
+        loansPanel,
+        rulesPanel
       )
     )
   }
@@ -460,9 +518,12 @@ export const PlanningPage = Component.provide(PlanningDef, [
   LoadBudgets.layer,
   LoadRecurring.layer,
   LoadLoans.layer,
+  LoadRules.layer,
   DoCreateCategory.layer,
   DoSetBudget.layer,
   DoRemoveBudget.layer,
+  DoSetRule.layer,
+  DoRemoveRule.layer,
   DoAddRecurring.layer,
   DoStopRecurring.layer,
   DoCreateLoan.layer

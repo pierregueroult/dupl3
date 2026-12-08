@@ -2,6 +2,7 @@ import { type Array as Arr, type Effect, Schema } from "effect"
 import type { Account } from "./Account.ts"
 import type { Amount } from "./Amount.ts"
 import type { Budget } from "./Budget.ts"
+import type { CategoryRule } from "./Rule.ts"
 import type { Category } from "./Category.ts"
 import type { EntryStatus, JournalEntry } from "./Entry.ts"
 import type { Loan } from "./Loan.ts"
@@ -62,6 +63,12 @@ export interface LedgerRepository {
   readonly upsertBudget: (budget: Budget) => Effect.Effect<Budget>
   // Returns false when the budget does not exist in this workspace.
   readonly deleteBudget: (budgetId: string) => Effect.Effect<boolean>
+  readonly listRules: Effect.Effect<ReadonlyArray<CategoryRule>>
+  // One rule per pattern, compared by `matchKey`: an existing rule keeps its
+  // id and takes the new pattern text and category.
+  readonly upsertRule: (rule: CategoryRule) => Effect.Effect<CategoryRule>
+  // Returns false when the rule does not exist in this workspace.
+  readonly deleteRule: (ruleId: string) => Effect.Effect<boolean>
 
   readonly listRecurring: Effect.Effect<ReadonlyArray<RecurringPayment>>
   readonly insertRecurring: (payment: RecurringPayment) => Effect.Effect<void>

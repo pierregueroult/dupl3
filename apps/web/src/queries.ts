@@ -4,6 +4,7 @@ import {
   AccountForecast,
   BudgetStatus,
   Category,
+  CategoryRule,
   CategoryTotal,
   EntryStatus,
   LedgerSummary,
@@ -60,6 +61,15 @@ export class LoadSummary extends Query.Service<LoadSummary>()("app/Summary", {
 }) {
   static readonly layer = this.toLayer(Effect.map(makeApi, (api) => () =>
     api.get("/summary", LedgerSummary).pipe(Effect.orDie)))
+}
+
+export class LoadRules extends Query.Service<LoadRules>()("app/Rules", {
+  args: { refresh: Schema.Number },
+  success: Schema.Array(CategoryRule),
+  staleTime: "5 seconds"
+}) {
+  static readonly layer = this.toLayer(Effect.map(makeApi, (api) => () =>
+    api.get("/rules", Schema.Array(CategoryRule)).pipe(Effect.orDie)))
 }
 
 export const currentMonth = (): string => new Date().toISOString().slice(0, 7)
